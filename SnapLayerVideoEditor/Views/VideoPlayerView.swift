@@ -7,6 +7,9 @@ struct VideoPlayerView: View {
     var adjustments: ColorAdjustments = .default
     var trimStart: Double = 0
     var trimEnd: Double = 0
+    var mirrorVideo: Bool = false
+    var showOriginal: Bool = false
+    var onTimeUpdate: ((Double) -> Void)? = nil
     @Binding var isMuted: Bool
     @Binding var playbackRate: PlaybackRate
     @Binding var isLooping: Bool
@@ -39,9 +42,11 @@ struct VideoPlayerView: View {
 
             if let player {
                 VideoPlayerContainer(player: player)
+                    .scaleEffect(x: mirrorVideo ? -1 : 1, y: 1)
                     .onAppear { applyLook(); applyAudio() }
                     .onChange(of: selectedFilter) { _, _ in applyLook() }
                     .onChange(of: adjustments) { _, _ in applyLook() }
+                    .onChange(of: showOriginal) { _, _ in applyLook() }
                     .onChange(of: isMuted) { _, _ in applyAudio() }
                     .onChange(of: volume) { _, _ in applyAudio() }
                     .onChange(of: playbackRate) { _, _ in applyRateIfPlaying() }
@@ -235,6 +240,7 @@ struct VideoPlayerView: View {
         ) { [weak newPlayer] time in
             guard let newPlayer, !isSeeking, !isHandlingBoundary else { return }
             currentTime = time.seconds
+            onTimeUpdate?(time.seconds)
             isPlaying = newPlayer.rate > 0
 
             // Only enforce trim once we know a real end time and playback is active.
@@ -296,6 +302,7 @@ struct VideoPlayerView: View {
                     defer { isHandlingBoundary = false }
                     guard finished, let player else { return }
                     currentTime = start
+                    onTimeUpdate?(start)
                     player.play()
                     player.rate = Float(playbackRate.rawValue)
                     isPlaying = true
@@ -310,7 +317,11 @@ struct VideoPlayerView: View {
 
     private func applyLook() {
         guard let item = player?.currentItem else { return }
-        FilterManager.applyLook(filter: selectedFilter, adjustments: adjustments, to: item)
+        if showOriginal {
+            FilterManager.applyLook(filter: .none, adjustments: .default, to: item)
+        } else {
+            FilterManager.applyLook(filter: selectedFilter, adjustments: adjustments, to: item)
+        }
     }
 
     private func applyAudio() {
@@ -346,6 +357,7 @@ struct VideoPlayerView: View {
         let time = CMTime(seconds: clamped, preferredTimescale: 600)
         player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
         currentTime = clamped
+        onTimeUpdate?(clamped)
     }
 
     private func seekAsync(player: AVPlayer, to seconds: Double) async {
@@ -356,6 +368,7 @@ struct VideoPlayerView: View {
             }
         }
         currentTime = max(0, seconds)
+        onTimeUpdate?(max(0, seconds))
     }
 
     private func tearDownPlayer() {

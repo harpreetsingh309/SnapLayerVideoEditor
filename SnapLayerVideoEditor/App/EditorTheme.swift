@@ -42,6 +42,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
     case filters
     case text
     case stickers
+    case draw
     case adjust
     case trim
 
@@ -52,6 +53,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
         case .filters: return "Filters"
         case .text: return "Text"
         case .stickers: return "Stickers"
+        case .draw: return "Draw"
         case .adjust: return "Adjust"
         case .trim: return "Trim"
         }
@@ -62,6 +64,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
         case .filters: return "camera.filters"
         case .text: return "textformat"
         case .stickers: return "face.smiling"
+        case .draw: return "pencil.tip"
         case .adjust: return "slider.horizontal.3"
         case .trim: return "timeline.selection"
         }

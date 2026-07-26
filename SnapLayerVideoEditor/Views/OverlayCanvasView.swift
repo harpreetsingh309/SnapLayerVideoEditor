@@ -193,7 +193,7 @@ private struct OverlayItemView: View {
     private var content: some View {
         switch item.type {
         case .text(let string):
-            Text(string)
+            let label = Text(string)
                 .font(.system(size: item.fontSize, weight: item.fontStyle.weight, design: item.fontStyle.design))
                 .foregroundStyle(item.textColor)
                 .shadow(color: .black.opacity(0.7), radius: 3, x: 0, y: 1)
@@ -208,6 +208,15 @@ private struct OverlayItemView: View {
                             .shadow(color: .black, radius: 0, x: 0, y: -1)
                     }
                 }
+
+            if item.hasBackground {
+                label
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(item.backgroundColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            } else {
+                label
+            }
         case .sticker(let image):
             Image(uiImage: image)
                 .resizable()

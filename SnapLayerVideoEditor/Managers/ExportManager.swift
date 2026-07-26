@@ -34,6 +34,8 @@ enum ExportManager {
         adjustments: ColorAdjustments = .default,
         trimStart: Double = 0,
         trimEnd: Double? = nil,
+        mirrorVideo: Bool = false,
+        quality: ExportQuality = .high,
         creditManager: CreditManager,
         canvasSize: CGSize,
         progress: (@Sendable (Double) -> Void)? = nil
@@ -57,6 +59,7 @@ enum ExportManager {
                 adjustments: adjustments,
                 trimStart: start,
                 trimEnd: end,
+                quality: quality,
                 progress: { value in progress?(value * 0.45) }
             )
         } else if abs(start) > 0.01 || abs(end - fullDuration) > 0.01 {
@@ -64,6 +67,7 @@ enum ExportManager {
                 assetURL: assetURL,
                 trimStart: start,
                 trimEnd: end,
+                quality: quality,
                 progress: { value in progress?(value * 0.45) }
             )
         } else {
@@ -74,6 +78,8 @@ enum ExportManager {
             assetURL: sourceURL,
             overlays: overlays,
             canvasSize: canvasSize,
+            mirrorVideo: mirrorVideo,
+            quality: quality,
             progress: { value in
                 let base: Double = (needsProcess || abs(start) > 0.01 || abs(end - fullDuration) > 0.01) ? 0.45 : 0
                 let span = 1 - base
@@ -94,6 +100,7 @@ enum ExportManager {
         adjustments: ColorAdjustments,
         trimStart: Double,
         trimEnd: Double,
+        quality: ExportQuality,
         progress: (@Sendable (Double) -> Void)?
     ) async throws -> URL {
         let asset = AVURLAsset(url: assetURL)
@@ -133,6 +140,7 @@ enum ExportManager {
         return try await exportSession(
             asset: composition,
             videoComposition: videoComposition,
+            quality: quality,
             progress: progress
         )
     }
@@ -141,6 +149,7 @@ enum ExportManager {
         assetURL: URL,
         trimStart: Double,
         trimEnd: Double,
+        quality: ExportQuality,
         progress: (@Sendable (Double) -> Void)?
     ) async throws -> URL {
         let asset = AVURLAsset(url: assetURL)
@@ -166,7 +175,7 @@ enum ExportManager {
             try? compositionAudioTrack.insertTimeRange(timeRange, of: audioTrack, at: .zero)
         }
 
-        return try await exportSession(asset: composition, videoComposition: nil, progress: progress)
+        return try await exportSession(asset: composition, videoComposition: nil, quality: quality, progress: progress)
     }
 
     // MARK: - Overlay burn-in
@@ -175,6 +184,8 @@ enum ExportManager {
         assetURL: URL,
         overlays: [OverlayItem],
         canvasSize: CGSize,
+        mirrorVideo: Bool,
+        quality: ExportQuality,
         progress: (@Sendable (Double) -> Void)?
     ) async throws -> URL {
         let asset = AVURLAsset(url: assetURL)
@@ -211,7 +222,14 @@ enum ExportManager {
         instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
 
         let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: compositionVideoTrack)
-        layerInstruction.setTransform(transform, at: .zero)
+        var outputTransform = transform
+        if mirrorVideo {
+            // Flip horizontally around the rendered frame.
+            outputTransform = transform
+                .concatenating(CGAffineTransform(scaleX: -1, y: 1))
+                .concatenating(CGAffineTransform(translationX: renderSize.width, y: 0))
+        }
+        layerInstruction.setTransform(outputTransform, at: .zero)
         instruction.layerInstructions = [layerInstruction]
         videoComposition.instructions = [instruction]
 
@@ -240,7 +258,12 @@ enum ExportManager {
             in: parentLayer
         )
 
-        return try await exportSession(asset: composition, videoComposition: videoComposition, progress: progress)
+        return try await exportSession(
+            asset: composition,
+            videoComposition: videoComposition,
+            quality: quality,
+            progress: progress
+        )
     }
 
     private static func makeOverlayLayer(item: OverlayItem, renderSize: CGSize, canvasSize: CGSize) -> CALayer {
@@ -255,14 +278,40 @@ enum ExportManager {
 
         let flipX: CGFloat = item.flipHorizontal ? -1 : 1
         let flipY: CGFloat = item.flipVertical ? -1 : 1
+        let transform = CGAffineTransform(rotationAngle: CGFloat(item.rotation.radians))
+            .scaledBy(x: item.scale * flipX, y: item.scale * flipY)
 
         switch item.type {
         case .text(let string):
             let font = item.fontStyle.uiFont(size: item.fontSize * avgScale)
+            let measureAttrs: [NSAttributedString.Key: Any] = [.font: font]
+            let textSize = (string as NSString).size(withAttributes: measureAttrs)
+            let padding: CGFloat = item.hasBackground ? 18 : 12
+            let bounds = CGRect(
+                x: 0,
+                y: 0,
+                width: textSize.width + padding * 2,
+                height: textSize.height + padding
+            )
+
+            let container = CALayer()
+            container.bounds = bounds
+            container.position = center
+            container.opacity = Float(item.opacity)
+            container.setAffineTransform(transform)
+
+            if item.hasBackground {
+                let background = CALayer()
+                background.backgroundColor = UIColor(item.backgroundColor).cgColor
+                background.cornerRadius = 10 * avgScale
+                background.frame = bounds
+                container.addSublayer(background)
+            }
+
             let textLayer = CATextLayer()
+            textLayer.frame = bounds
             textLayer.alignmentMode = .center
             textLayer.contentsScale = UIScreen.main.scale
-            textLayer.opacity = Float(item.opacity)
             textLayer.shadowOpacity = 0.55
             textLayer.shadowRadius = 4
             textLayer.shadowOffset = CGSize(width: 0, height: 2)
@@ -281,22 +330,8 @@ enum ExportManager {
                 textLayer.fontSize = font.pointSize
                 textLayer.foregroundColor = UIColor(item.textColor).cgColor
             }
-
-            let measureAttrs: [NSAttributedString.Key: Any] = [.font: font]
-            let textSize = (string as NSString).size(withAttributes: measureAttrs)
-            let padding: CGFloat = 12
-            textLayer.bounds = CGRect(
-                x: 0,
-                y: 0,
-                width: textSize.width + padding * 2,
-                height: textSize.height + padding
-            )
-            textLayer.position = center
-            textLayer.setAffineTransform(
-                CGAffineTransform(rotationAngle: CGFloat(item.rotation.radians))
-                    .scaledBy(x: item.scale * flipX, y: item.scale * flipY)
-            )
-            return textLayer
+            container.addSublayer(textLayer)
+            return container
 
         case .sticker(let image):
             let layer = CALayer()
@@ -306,10 +341,7 @@ enum ExportManager {
             let base: CGFloat = 120 * avgScale
             layer.bounds = CGRect(x: 0, y: 0, width: base, height: base)
             layer.position = center
-            layer.setAffineTransform(
-                CGAffineTransform(rotationAngle: CGFloat(item.rotation.radians))
-                    .scaledBy(x: item.scale * flipX, y: item.scale * flipY)
-            )
+            layer.setAffineTransform(transform)
             return layer
         }
     }
@@ -325,13 +357,14 @@ enum ExportManager {
     private static func exportSession(
         asset: AVAsset,
         videoComposition: AVVideoComposition?,
+        quality: ExportQuality,
         progress: (@Sendable (Double) -> Void)?
     ) async throws -> URL {
         let outputURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("SnapLayer_export_\(UUID().uuidString).mp4")
         try? FileManager.default.removeItem(at: outputURL)
 
-        guard let exportSession = AVAssetExportSession(asset: asset, presetName: AVAssetExportPreset1920x1080) else {
+        guard let exportSession = AVAssetExportSession(asset: asset, presetName: quality.presetName) else {
             throw ExportError.exportSessionFailed
         }
         exportSession.outputURL = outputURL

@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import SwiftUI
 import UIKit
@@ -83,6 +84,8 @@ struct OverlayItem: Identifiable, Equatable {
     var flipVertical: Bool
     var isLocked: Bool
     var showOutline: Bool
+    var hasBackground: Bool
+    var backgroundColor: Color
 
     init(
         id: UUID = UUID(),
@@ -97,7 +100,9 @@ struct OverlayItem: Identifiable, Equatable {
         flipHorizontal: Bool = false,
         flipVertical: Bool = false,
         isLocked: Bool = false,
-        showOutline: Bool = false
+        showOutline: Bool = false,
+        hasBackground: Bool = false,
+        backgroundColor: Color = .black.opacity(0.55)
     ) {
         self.id = id
         self.type = type
@@ -112,12 +117,16 @@ struct OverlayItem: Identifiable, Equatable {
         self.flipVertical = flipVertical
         self.isLocked = isLocked
         self.showOutline = showOutline
+        self.hasBackground = hasBackground
+        self.backgroundColor = backgroundColor
     }
 
-    func duplicated() -> OverlayItem {
+    func duplicated(offset: Bool = true) -> OverlayItem {
         OverlayItem(
             type: type,
-            position: CGPoint(x: min(position.x + 0.04, 0.9), y: min(position.y + 0.04, 0.9)),
+            position: offset
+                ? CGPoint(x: min(position.x + 0.04, 0.9), y: min(position.y + 0.04, 0.9))
+                : position,
             scale: scale,
             rotation: rotation,
             textColor: textColor,
@@ -127,7 +136,9 @@ struct OverlayItem: Identifiable, Equatable {
             flipHorizontal: flipHorizontal,
             flipVertical: flipVertical,
             isLocked: false,
-            showOutline: showOutline
+            showOutline: showOutline,
+            hasBackground: hasBackground,
+            backgroundColor: backgroundColor
         )
     }
 
@@ -145,6 +156,8 @@ struct OverlayItem: Identifiable, Equatable {
             && lhs.flipVertical == rhs.flipVertical
             && lhs.isLocked == rhs.isLocked
             && lhs.showOutline == rhs.showOutline
+            && lhs.hasBackground == rhs.hasBackground
+            && lhs.backgroundColor == rhs.backgroundColor
     }
 }
 
@@ -177,13 +190,33 @@ enum AspectGuide: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Width / height. nil = no guide.
     var ratio: CGFloat? {
         switch self {
         case .free: return nil
         case .vertical: return 9.0 / 16.0
         case .square: return 1
         case .widescreen: return 16.0 / 9.0
+        }
+    }
+}
+
+enum ExportQuality: String, CaseIterable, Identifiable {
+    case high
+    case medium
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .high: return "1080p"
+        case .medium: return "720p"
+        }
+    }
+
+    var presetName: String {
+        switch self {
+        case .high: return AVAssetExportPreset1920x1080
+        case .medium: return AVAssetExportPreset1280x720
         }
     }
 }

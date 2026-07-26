@@ -34,6 +34,14 @@ struct MainEditorView: View {
     @State private var draftShowOutline = false
     @State private var confirmReset = false
 
+    @State private var mirrorVideo = false
+    @State private var exportQuality: ExportQuality = .high
+    @State private var showOriginal = false
+    @State private var clipboardOverlay: OverlayItem?
+    @State private var showDrawingSheet = false
+    @State private var draftHasBackground = false
+    @State private var playbackTime: Double = 0
+
     @State private var draftText = ""
     @State private var draftTextColor: Color = .white
     @State private var draftFontStyle: OverlayFontStyle = .rounded
@@ -93,6 +101,18 @@ struct MainEditorView: View {
         }
         .sheet(isPresented: $showTextSheet) { addTextSheet }
         .sheet(isPresented: $showStickerSymbols) { symbolStickerSheet }
+        .sheet(isPresented: $showDrawingSheet) {
+            DrawingCanvasView(
+                onComplete: { image in
+                    history.checkpoint(overlays)
+                    let item = OverlayItem(type: .sticker(image))
+                    overlays.append(item)
+                    selectedOverlayID = item.id
+                    showDrawingSheet = false
+                },
+                onCancel: { showDrawingSheet = false }
+            )
+        }
         .sheet(isPresented: $showPaywall) {
             PaywallSheet(creditManager: creditManager)
         }
@@ -229,6 +249,9 @@ struct MainEditorView: View {
                         adjustments: adjustments,
                         trimStart: trimStart,
                         trimEnd: trimEnd > 0 ? trimEnd : pickerManager.duration,
+                        mirrorVideo: mirrorVideo,
+                        showOriginal: showOriginal,
+                        onTimeUpdate: { playbackTime = $0 },
                         isMuted: $isMuted,
                         playbackRate: $playbackRate,
                         isLooping: $isLooping,
@@ -270,6 +293,18 @@ struct MainEditorView: View {
                     inspectorChip("Duplicate", systemImage: "plus.square.on.square")
                 }
                 Button {
+                    copySelected()
+                } label: {
+                    inspectorChip("Copy", systemImage: "doc.on.doc")
+                }
+                if clipboardOverlay != nil {
+                    Button {
+                        pasteClipboard()
+                    } label: {
+                        inspectorChip("Paste", systemImage: "doc.on.clipboard")
+                    }
+                }
+                Button {
                     centerSelected()
                 } label: {
                     inspectorChip("Center", systemImage: "dot.scope")
@@ -301,6 +336,11 @@ struct MainEditorView: View {
                     inspectorChip("Flip V", systemImage: "arrow.up.and.down.righttriangle.up.righttriangle.down")
                 }
                 Button {
+                    rotateSelected90()
+                } label: {
+                    inspectorChip("Rotate 90", systemImage: "rotate.right")
+                }
+                Button {
                     toggleLockSelected()
                 } label: {
                     inspectorChip(
@@ -317,6 +357,33 @@ struct MainEditorView: View {
                             systemImage: "text.badge.checkmark"
                         )
                     }
+                    Button {
+                        toggleBackgroundSelected()
+                    } label: {
+                        inspectorChip(
+                            selectedOverlay()?.hasBackground == true ? "BG On" : "BG",
+                            systemImage: "rectangle.fill.on.rectangle.fill"
+                        )
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: 8) {
+                Text("Align")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.7))
+                Button { alignSelected(x: 0.18) } label: {
+                    inspectorChip("L", systemImage: "align.horizontal.left")
+                }
+                Button { alignSelected(x: 0.82) } label: {
+                    inspectorChip("R", systemImage: "align.horizontal.right")
+                }
+                Button { alignSelected(y: 0.18) } label: {
+                    inspectorChip("T", systemImage: "align.vertical.top")
+                }
+                Button { alignSelected(y: 0.82) } label: {
+                    inspectorChip("B", systemImage: "align.vertical.bottom")
                 }
                 Spacer(minLength: 0)
             }
@@ -358,6 +425,8 @@ struct MainEditorView: View {
                     textToolPanel
                 case .stickers:
                     stickerToolPanel
+                case .draw:
+                    drawToolPanel
                 case .adjust:
                     adjustPanel
                 case .trim:
@@ -475,6 +544,7 @@ struct MainEditorView: View {
                     draftFontStyle = .rounded
                     draftFontSize = 32
                     draftShowOutline = false
+                    draftHasBackground = false
                     showTextSheet = true
                 } label: {
                     dockAction("Add Text", systemImage: "plus.bubble.fill", emphasized: true)
@@ -520,6 +590,13 @@ struct MainEditorView: View {
                     dockAction("Photo", systemImage: "photo.on.rectangle")
                 }
                 Button {
+                    Task { await captureFrameAsSticker() }
+                } label: {
+                    dockAction("Capture", systemImage: "camera.viewfinder")
+                }
+                .disabled(pickerManager.videoURL == nil)
+                .opacity(pickerManager.videoURL == nil ? 0.4 : 1)
+                Button {
                     checkpointAndClearOverlays()
                 } label: {
                     dockAction("Clear", systemImage: "trash")
@@ -529,6 +606,24 @@ struct MainEditorView: View {
             }
             .padding(.horizontal, 16)
         }
+    }
+
+    private var drawToolPanel: some View {
+        HStack(spacing: 12) {
+            Button {
+                showDrawingSheet = true
+            } label: {
+                dockAction("Open Canvas", systemImage: "pencil.tip.crop.circle", emphasized: true)
+            }
+            Button {
+                Task { await captureFrameAsSticker() }
+            } label: {
+                dockAction("Capture", systemImage: "camera.viewfinder")
+            }
+            .disabled(pickerManager.videoURL == nil)
+            .opacity(pickerManager.videoURL == nil ? 0.4 : 1)
+        }
+        .padding(.horizontal, 16)
     }
 
     private var adjustPanel: some View {
@@ -594,6 +689,38 @@ struct MainEditorView: View {
                     }
                 }
                 .frame(width: 100)
+
+                VStack(spacing: 10) {
+                    Toggle("Mirror", isOn: $mirrorVideo)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .tint(EditorTheme.cyan)
+
+                    Text("Export")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.7))
+                    Picker("Quality", selection: $exportQuality) {
+                        ForEach(ExportQuality.allCases) { quality in
+                            Text(quality.title).tag(quality)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    Button {} label: {
+                        dockAction("Compare", systemImage: "eye")
+                    }
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { _ in showOriginal = true }
+                            .onEnded { _ in showOriginal = false }
+                    )
+
+                    Text("Hold eye to compare")
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.55))
+                        .multilineTextAlignment(.center)
+                }
+                .frame(width: 140)
             }
             .padding(.horizontal, 16)
         }
@@ -737,12 +864,21 @@ struct MainEditorView: View {
                             .foregroundStyle(.secondary)
                     }
                     Toggle("Outline", isOn: $draftShowOutline)
+                    Toggle("Background", isOn: $draftHasBackground)
                 }
                 Section {
                     Text(draftText.isEmpty ? "Preview" : draftText)
                         .font(.system(size: min(draftFontSize, 36), weight: draftFontStyle.weight, design: draftFontStyle.design))
                         .foregroundStyle(draftTextColor)
                         .shadow(color: draftShowOutline ? .black.opacity(0.85) : .clear, radius: draftShowOutline ? 1.5 : 0)
+                        .padding(.horizontal, draftHasBackground ? 14 : 0)
+                        .padding(.vertical, draftHasBackground ? 8 : 0)
+                        .background {
+                            if draftHasBackground {
+                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                    .fill(Color.black.opacity(0.55))
+                            }
+                        }
                         .frame(maxWidth: .infinity)
                         .padding()
                         .background(Color.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 12))
@@ -851,7 +987,7 @@ struct MainEditorView: View {
         switch tool {
         case .filters, .adjust:
             return false
-        case .text, .stickers, .trim:
+        case .text, .stickers, .draw, .trim:
             return true
         }
     }
@@ -887,6 +1023,11 @@ struct MainEditorView: View {
         isLooping = true
         isMuted = false
         playbackRate = .normal
+        mirrorVideo = false
+        exportQuality = .high
+        showOriginal = false
+        clipboardOverlay = nil
+        playbackTime = 0
         history.checkpoint(overlays)
     }
 
@@ -912,6 +1053,50 @@ struct MainEditorView: View {
         guard let index = selectedOverlayIndex else { return }
         history.checkpoint(overlays)
         overlays[index].showOutline.toggle()
+    }
+
+    private func toggleBackgroundSelected() {
+        guard let index = selectedOverlayIndex else { return }
+        history.checkpoint(overlays)
+        overlays[index].hasBackground.toggle()
+    }
+
+    private func rotateSelected90() {
+        guard let index = selectedOverlayIndex else { return }
+        history.checkpoint(overlays)
+        overlays[index].rotation += .degrees(90)
+    }
+
+    private func alignSelected(x: CGFloat? = nil, y: CGFloat? = nil) {
+        guard let index = selectedOverlayIndex else { return }
+        history.checkpoint(overlays)
+        if let x { overlays[index].position.x = x }
+        if let y { overlays[index].position.y = y }
+    }
+
+    private func copySelected() {
+        guard let item = selectedOverlay() else { return }
+        clipboardOverlay = item.duplicated(offset: false)
+    }
+
+    private func pasteClipboard() {
+        guard let clipboardOverlay else { return }
+        history.checkpoint(overlays)
+        let copy = clipboardOverlay.duplicated()
+        overlays.append(copy)
+        selectedOverlayID = copy.id
+    }
+
+    private func captureFrameAsSticker() async {
+        guard let url = pickerManager.videoURL else { return }
+        guard let image = await FrameCaptureManager.captureFrame(from: url, at: playbackTime) else {
+            alertMessage = "Couldn't capture frame."
+            return
+        }
+        history.checkpoint(overlays)
+        let item = OverlayItem(type: .sticker(image))
+        overlays.append(item)
+        selectedOverlayID = item.id
     }
 
     private func addQuickEmoji(_ emoji: String) {
@@ -951,6 +1136,7 @@ struct MainEditorView: View {
         draftFontStyle = item.fontStyle
         draftFontSize = item.fontSize
         draftShowOutline = item.showOutline
+        draftHasBackground = item.hasBackground
         showTextSheet = true
     }
 
@@ -965,13 +1151,15 @@ struct MainEditorView: View {
             overlays[index].fontStyle = draftFontStyle
             overlays[index].fontSize = draftFontSize
             overlays[index].showOutline = draftShowOutline
+            overlays[index].hasBackground = draftHasBackground
         } else {
             let item = OverlayItem(
                 type: .text(text),
                 textColor: draftTextColor,
                 fontSize: draftFontSize,
                 fontStyle: draftFontStyle,
-                showOutline: draftShowOutline
+                showOutline: draftShowOutline,
+                hasBackground: draftHasBackground
             )
             overlays.append(item)
             selectedOverlayID = item.id
@@ -1040,6 +1228,8 @@ struct MainEditorView: View {
                 adjustments: adjustments,
                 trimStart: trimStart,
                 trimEnd: trimEnd > 0 ? trimEnd : nil,
+                mirrorVideo: mirrorVideo,
+                quality: exportQuality,
                 creditManager: creditManager,
                 canvasSize: canvasSize,
                 progress: { value in
