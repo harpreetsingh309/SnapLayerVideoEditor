@@ -5,6 +5,8 @@ struct OverlayCanvasView: View {
     @Binding var selectedOverlayID: UUID?
     var showGrid: Bool = false
     var aspectGuide: AspectGuide = .free
+    /// Leave the player control strip tappable underneath.
+    var controlsBottomInset: CGFloat = 0
     var onChanged: (() -> Void)?
 
     var body: some View {
@@ -18,11 +20,17 @@ struct OverlayCanvasView: View {
                 AspectGuideOverlay(guide: aspectGuide, size: geo.size)
                     .allowsHitTesting(false)
 
-                Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        selectedOverlayID = nil
-                    }
+                // Hit target for deselect — excludes bottom controls region.
+                VStack(spacing: 0) {
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            selectedOverlayID = nil
+                        }
+                    Color.clear
+                        .frame(height: controlsBottomInset)
+                        .allowsHitTesting(false)
+                }
 
                 ForEach($overlays) { $item in
                     OverlayItemView(

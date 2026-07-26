@@ -240,6 +240,7 @@ struct MainEditorView: View {
                         selectedOverlayID: $selectedOverlayID,
                         showGrid: showGrid,
                         aspectGuide: aspectGuide,
+                        controlsBottomInset: VideoPlayerView.controlsReservedHeight,
                         onChanged: { history.checkpoint(overlays) }
                     )
                     .background(

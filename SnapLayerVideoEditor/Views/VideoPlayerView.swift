@@ -17,12 +17,20 @@ struct VideoPlayerView: View {
     @State private var duration: Double = 0
     @State private var currentTime: Double = 0
     @State private var isSeeking = false
+    @State private var isHandlingBoundary = false
     @State private var timeObserver: Any?
     @State private var endObserver: NSObjectProtocol?
+    @State private var statusObserver: NSKeyValueObservation?
     @State private var controlsVisible = true
 
+    /// Bottom inset reserved so overlay canvas can leave controls tappable.
+    static let controlsReservedHeight: CGFloat = 168
+
     private var effectiveTrimEnd: Double {
-        trimEnd > 0 ? trimEnd : max(duration, 0.01)
+        let candidate = trimEnd > 0.2 ? trimEnd : duration
+        // Until duration/trim are known, never treat "end" as reached.
+        guard candidate > 0.2 else { return .greatestFiniteMagnitude }
+        return candidate
     }
 
     var body: some View {
@@ -37,12 +45,6 @@ struct VideoPlayerView: View {
                     .onChange(of: isMuted) { _, _ in applyAudio() }
                     .onChange(of: volume) { _, _ in applyAudio() }
                     .onChange(of: playbackRate) { _, _ in applyRateIfPlaying() }
-                    .onChange(of: isLooping) { _, _ in }
-                    .onTapGesture {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            controlsVisible.toggle()
-                        }
-                    }
 
                 VStack {
                     Spacer()
@@ -51,6 +53,7 @@ struct VideoPlayerView: View {
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
+                .zIndex(2)
             } else {
                 emptyState
             }
@@ -89,40 +92,36 @@ struct VideoPlayerView: View {
 
     private var playbackControls: some View {
         VStack(spacing: 12) {
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(Color.white.opacity(0.15))
-                    .frame(height: 4)
+            Slider(
+                value: Binding(
+                    get: { currentTime },
+                    set: { newValue in
+                        currentTime = newValue
+                        seek(to: newValue)
+                    }
+                ),
+                in: 0...max(duration, 0.01),
+                onEditingChanged: { editing in
+                    isSeeking = editing
+                    if !editing {
+                        seek(to: currentTime)
+                    }
+                }
+            )
+            .tint(EditorTheme.cyan)
+            .background(alignment: .center) {
                 GeometryReader { geo in
                     let width = geo.size.width
-                    let startX = width * CGFloat(trimStart / max(duration, 0.01))
-                    let endX = width * CGFloat(effectiveTrimEnd / max(duration, 0.01))
+                    let total = max(duration, 0.01)
+                    let startX = width * CGFloat(trimStart / total)
+                    let endX = width * CGFloat(min(effectiveTrimEnd, total) / total)
                     Capsule()
-                        .fill(EditorTheme.cyan.opacity(0.35))
-                        .frame(width: max(endX - startX, 2))
-                        .offset(x: startX)
+                        .fill(EditorTheme.cyan.opacity(0.28))
+                        .frame(width: max(endX - startX, 2), height: 4)
+                        .offset(x: startX, y: 16)
                 }
-                .frame(height: 4)
-
-                Slider(
-                    value: Binding(
-                        get: { currentTime },
-                        set: { newValue in
-                            currentTime = newValue
-                            seek(to: newValue)
-                        }
-                    ),
-                    in: 0...max(duration, 0.01),
-                    onEditingChanged: { editing in
-                        isSeeking = editing
-                        if !editing {
-                            seek(to: currentTime)
-                        }
-                    }
-                )
-                .tint(EditorTheme.cyan)
+                .allowsHitTesting(false)
             }
-            .frame(height: 28)
 
             HStack(spacing: 16) {
                 Text(formatTime(currentTime))
@@ -132,24 +131,28 @@ struct VideoPlayerView: View {
 
                 Spacer()
 
-                Button { seek(to: max(currentTime - 5, 0)) } label: {
+                Button { seek(to: max(currentTime - 5, trimStart)) } label: {
                     Image(systemName: "gobackward.5")
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(.white)
                 }
+                .buttonStyle(.plain)
 
                 Button { togglePlayPause() } label: {
                     Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
                         .font(.system(size: 48))
                         .foregroundStyle(.white)
                         .shadow(color: EditorTheme.cyan.opacity(0.45), radius: 10)
+                        .contentShape(Circle())
                 }
+                .buttonStyle(.plain)
 
-                Button { seek(to: min(currentTime + 5, duration)) } label: {
+                Button { seek(to: min(currentTime + 5, effectiveTrimEnd)) } label: {
                     Image(systemName: "goforward.5")
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(.white)
                 }
+                .buttonStyle(.plain)
 
                 Spacer()
 
@@ -163,6 +166,7 @@ struct VideoPlayerView: View {
                 Button { isMuted.toggle() } label: {
                     chip(isMuted ? "Muted" : "Sound", systemImage: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                 }
+                .buttonStyle(.plain)
 
                 Menu {
                     ForEach(PlaybackRate.allCases) { rate in
@@ -175,19 +179,22 @@ struct VideoPlayerView: View {
                 Button { isLooping.toggle() } label: {
                     chip(isLooping ? "Loop On" : "Loop Off", systemImage: "repeat")
                 }
+                .buttonStyle(.plain)
 
                 Spacer()
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 14)
+        .frame(minHeight: Self.controlsReservedHeight - 8)
         .background(
             LinearGradient(
-                colors: [.clear, .black.opacity(0.72)],
+                colors: [.clear, .black.opacity(0.78)],
                 startPoint: .top,
                 endPoint: .bottom
             )
         )
+        .contentShape(Rectangle())
     }
 
     private func chip(_ title: String, systemImage: String) -> some View {
@@ -205,53 +212,100 @@ struct VideoPlayerView: View {
 
         let item = AVPlayerItem(url: url)
         let newPlayer = AVPlayer(playerItem: item)
+        newPlayer.actionAtItemEnd = .pause
         player = newPlayer
         isPlaying = false
         currentTime = 0
+        duration = 0
+        isHandlingBoundary = false
         controlsVisible = true
 
-        Task {
-            let asset = item.asset
-            if let loaded = try? await asset.load(.duration) {
-                duration = loaded.seconds.isFinite ? loaded.seconds : 0
+        statusObserver = item.observe(\.status, options: [.new]) { observed, _ in
+            DispatchQueue.main.async {
+                guard observed.status == .readyToPlay else { return }
+                Task { @MainActor in
+                    await finishSetupAndPlay(player: newPlayer, item: item)
+                }
             }
         }
 
         timeObserver = newPlayer.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 0.05, preferredTimescale: 600),
+            forInterval: CMTime(seconds: 0.1, preferredTimescale: 600),
             queue: .main
-        ) { time in
-            guard !isSeeking else { return }
+        ) { [weak newPlayer] time in
+            guard let newPlayer, !isSeeking, !isHandlingBoundary else { return }
             currentTime = time.seconds
             isPlaying = newPlayer.rate > 0
 
-            if time.seconds >= effectiveTrimEnd - 0.05 {
-                if isLooping {
-                    seek(to: trimStart)
-                    newPlayer.rate = Float(playbackRate.rawValue)
-                } else {
-                    newPlayer.pause()
-                    isPlaying = false
-                }
-            }
+            // Only enforce trim once we know a real end time and playback is active.
+            guard duration > 0.2, newPlayer.rate > 0 else { return }
+            guard time.seconds >= effectiveTrimEnd - 0.08 else { return }
+
+            handleReachedTrimEnd(player: newPlayer)
         }
 
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime,
             object: item,
             queue: .main
-        ) { _ in
-            if isLooping {
-                newPlayer.seek(to: CMTime(seconds: trimStart, preferredTimescale: 600))
-                newPlayer.rate = Float(playbackRate.rawValue)
-                isPlaying = true
-            } else {
-                isPlaying = false
-            }
+        ) { [weak newPlayer] _ in
+            guard let newPlayer else { return }
+            handleReachedTrimEnd(player: newPlayer)
         }
 
         applyLook()
         applyAudio()
+
+        // Fallback if KVO is delayed
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            if player === newPlayer, item.status == .readyToPlay, newPlayer.rate == 0, !isPlaying {
+                await finishSetupAndPlay(player: newPlayer, item: item)
+            }
+        }
+    }
+
+    @MainActor
+    private func finishSetupAndPlay(player: AVPlayer, item: AVPlayerItem) async {
+        if let loaded = try? await item.asset.load(.duration), loaded.seconds.isFinite {
+            duration = max(loaded.seconds, 0)
+        }
+        applyLook()
+        applyAudio()
+
+        let start = max(0, trimStart)
+        await seekAsync(player: player, to: start)
+        player.play()
+        player.rate = Float(playbackRate.rawValue)
+        isPlaying = player.rate > 0
+    }
+
+    private func handleReachedTrimEnd(player: AVPlayer) {
+        guard !isHandlingBoundary else { return }
+        isHandlingBoundary = true
+
+        if isLooping {
+            let start = max(0, trimStart)
+            player.pause()
+            player.seek(
+                to: CMTime(seconds: start, preferredTimescale: 600),
+                toleranceBefore: .zero,
+                toleranceAfter: .zero
+            ) { [weak player] finished in
+                DispatchQueue.main.async {
+                    defer { isHandlingBoundary = false }
+                    guard finished, let player else { return }
+                    currentTime = start
+                    player.play()
+                    player.rate = Float(playbackRate.rawValue)
+                    isPlaying = true
+                }
+            }
+        } else {
+            player.pause()
+            isPlaying = false
+            isHandlingBoundary = false
+        }
     }
 
     private func applyLook() {
@@ -276,21 +330,37 @@ struct VideoPlayerView: View {
             player.pause()
             isPlaying = false
         } else {
-            if currentTime < trimStart || currentTime >= effectiveTrimEnd {
+            if duration > 0.2, currentTime < trimStart || currentTime >= effectiveTrimEnd - 0.05 {
                 seek(to: trimStart)
             }
+            player.play()
             player.rate = Float(playbackRate.rawValue)
             isPlaying = true
         }
     }
 
     private func seek(to seconds: Double) {
-        let clamped = min(max(seconds, 0), max(duration, 0))
+        guard let player else { return }
+        let upper = duration > 0 ? duration : seconds
+        let clamped = min(max(seconds, 0), max(upper, 0))
         let time = CMTime(seconds: clamped, preferredTimescale: 600)
-        player?.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+        player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+        currentTime = clamped
+    }
+
+    private func seekAsync(player: AVPlayer, to seconds: Double) async {
+        let time = CMTime(seconds: max(0, seconds), preferredTimescale: 600)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+                continuation.resume()
+            }
+        }
+        currentTime = max(0, seconds)
     }
 
     private func tearDownPlayer() {
+        statusObserver?.invalidate()
+        statusObserver = nil
         if let timeObserver, let player {
             player.removeTimeObserver(timeObserver)
         }
@@ -301,6 +371,8 @@ struct VideoPlayerView: View {
         endObserver = nil
         player?.pause()
         player = nil
+        isPlaying = false
+        isHandlingBoundary = false
     }
 
     private func formatTime(_ seconds: Double) -> String {
@@ -318,6 +390,9 @@ struct VideoPlayerContainer: UIViewControllerRepresentable {
         controller.player = player
         controller.showsPlaybackControls = false
         controller.videoGravity = .resizeAspect
+        controller.view.backgroundColor = .black
+        // Prevent the player view from stealing taps meant for SwiftUI controls above it.
+        controller.view.isUserInteractionEnabled = false
         return controller
     }
 
