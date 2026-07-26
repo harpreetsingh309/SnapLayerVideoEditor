@@ -218,20 +218,20 @@ enum ExportManager {
 
         switch item.type {
         case .text(let string):
+            let font = item.fontStyle.uiFont(size: item.fontSize * avgScale)
             let textLayer = CATextLayer()
             textLayer.string = string
-            textLayer.font = UIFont.systemFont(ofSize: item.fontSize * avgScale, weight: .bold)
-            textLayer.fontSize = item.fontSize * avgScale
-            textLayer.foregroundColor = UIColor(item.textColor).cgColor
+            textLayer.font = font
+            textLayer.fontSize = font.pointSize
+            textLayer.foregroundColor = UIColor(item.textColor).withAlphaComponent(item.opacity).cgColor
             textLayer.alignmentMode = .center
             textLayer.contentsScale = UIScreen.main.scale
+            textLayer.opacity = Float(item.opacity)
             textLayer.shadowOpacity = 0.55
             textLayer.shadowRadius = 4
             textLayer.shadowOffset = CGSize(width: 0, height: 2)
 
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: item.fontSize * avgScale, weight: .bold)
-            ]
+            let attrs: [NSAttributedString.Key: Any] = [.font: font]
             let textSize = (string as NSString).size(withAttributes: attrs)
             let padding: CGFloat = 12
             textLayer.bounds = CGRect(
@@ -251,6 +251,7 @@ enum ExportManager {
             let layer = CALayer()
             layer.contents = image.cgImage
             layer.contentsGravity = .resizeAspect
+            layer.opacity = Float(item.opacity)
             let base: CGFloat = 120 * avgScale
             layer.bounds = CGRect(x: 0, y: 0, width: base, height: base)
             layer.position = center

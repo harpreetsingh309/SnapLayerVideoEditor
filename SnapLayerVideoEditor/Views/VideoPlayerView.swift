@@ -4,6 +4,8 @@ import SwiftUI
 struct VideoPlayerView: View {
     let videoURL: URL?
     var selectedFilter: VideoFilter = .none
+    @Binding var isMuted: Bool
+    @Binding var playbackRate: PlaybackRate
 
     @State private var player: AVPlayer?
     @State private var isPlaying = false
@@ -12,34 +14,33 @@ struct VideoPlayerView: View {
     @State private var isSeeking = false
     @State private var timeObserver: Any?
     @State private var endObserver: NSObjectProtocol?
+    @State private var controlsVisible = true
 
     var body: some View {
         ZStack {
-            Color.black
+            Color.black.opacity(0.35)
 
             if let player {
                 VideoPlayerContainer(player: player)
-                    .onAppear { applyFilter() }
+                    .onAppear { applyFilter(); applyMuteAndRate() }
                     .onChange(of: selectedFilter) { _, _ in applyFilter() }
+                    .onChange(of: isMuted) { _, _ in applyMuteAndRate() }
+                    .onChange(of: playbackRate) { _, _ in applyMuteAndRate() }
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            controlsVisible.toggle()
+                        }
+                    }
 
                 VStack {
                     Spacer()
-                    playbackControls
+                    if controlsVisible {
+                        playbackControls
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
                 }
             } else {
-                VStack(spacing: 14) {
-                    Image(systemName: "square.stack.3d.up.fill")
-                        .font(.system(size: 52, weight: .semibold))
-                        .foregroundStyle(.cyan)
-                    Text("SnapLayer")
-                        .font(.largeTitle.bold())
-                        .foregroundStyle(.white)
-                    Text("Import a video, add text & stickers,\napply filters, export on-device.")
-                        .multilineTextAlignment(.center)
-                        .font(.subheadline)
-                        .foregroundStyle(.white.opacity(0.7))
-                }
-                .padding()
+                emptyState
             }
         }
         .onChange(of: videoURL) { _, newURL in
@@ -53,8 +54,29 @@ struct VideoPlayerView: View {
         }
     }
 
+    private var emptyState: some View {
+        VStack(spacing: 18) {
+            ZStack {
+                Circle()
+                    .fill(EditorTheme.cyan.opacity(0.15))
+                    .frame(width: 110, height: 110)
+                Image(systemName: "square.stack.3d.up.fill")
+                    .font(.system(size: 44, weight: .semibold))
+                    .foregroundStyle(EditorTheme.cyan)
+            }
+            Text("SnapLayer")
+                .font(.system(size: 34, weight: .bold, design: .rounded))
+                .foregroundStyle(.white)
+            Text("Import a clip to start layering text,\nstickers, and cinematic filters.")
+                .multilineTextAlignment(.center)
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.68))
+        }
+        .padding()
+    }
+
     private var playbackControls: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             Slider(
                 value: Binding(
                     get: { currentTime },
@@ -71,32 +93,82 @@ struct VideoPlayerView: View {
                     }
                 }
             )
-            .tint(.white)
+            .tint(EditorTheme.cyan)
 
-            HStack {
+            HStack(spacing: 16) {
                 Text(formatTime(currentTime))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.85))
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .frame(width: 44, alignment: .leading)
+
                 Spacer()
+
+                Button {
+                    seek(to: max(currentTime - 5, 0))
+                } label: {
+                    Image(systemName: "gobackward.5")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.white)
+                }
+
                 Button {
                     togglePlayPause()
                 } label: {
                     Image(systemName: isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                        .font(.system(size: 44))
+                        .font(.system(size: 48))
                         .foregroundStyle(.white)
-                        .shadow(radius: 4)
+                        .shadow(color: EditorTheme.cyan.opacity(0.45), radius: 10)
                 }
+
+                Button {
+                    seek(to: min(currentTime + 5, duration))
+                } label: {
+                    Image(systemName: "goforward.5")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.white)
+                }
+
                 Spacer()
+
                 Text(formatTime(duration))
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.85))
+                    .font(.caption.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .frame(width: 44, alignment: .trailing)
+            }
+
+            HStack(spacing: 10) {
+                Button {
+                    isMuted.toggle()
+                } label: {
+                    Label(isMuted ? "Muted" : "Sound", systemImage: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(.white.opacity(0.12), in: Capsule())
+                        .foregroundStyle(.white)
+                }
+
+                Menu {
+                    ForEach(PlaybackRate.allCases) { rate in
+                        Button(rate.label) { playbackRate = rate }
+                    }
+                } label: {
+                    Label(playbackRate.label, systemImage: "gauge.with.dots.needle.33percent")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(.white.opacity(0.12), in: Capsule())
+                        .foregroundStyle(.white)
+                }
+
+                Spacer()
             }
         }
         .padding(.horizontal, 16)
-        .padding(.bottom, 12)
+        .padding(.vertical, 14)
         .background(
             LinearGradient(
-                colors: [.clear, .black.opacity(0.55)],
+                colors: [.clear, .black.opacity(0.72)],
                 startPoint: .top,
                 endPoint: .bottom
             )
@@ -112,6 +184,7 @@ struct VideoPlayerView: View {
         player = newPlayer
         isPlaying = false
         currentTime = 0
+        controlsVisible = true
 
         Task {
             let asset = item.asset
@@ -135,16 +208,24 @@ struct VideoPlayerView: View {
             queue: .main
         ) { _ in
             newPlayer.seek(to: .zero)
-            newPlayer.play()
+            newPlayer.rate = Float(playbackRate.rawValue)
             isPlaying = true
         }
 
         applyFilter()
+        applyMuteAndRate()
     }
 
     private func applyFilter() {
         guard let item = player?.currentItem else { return }
         FilterManager.applyFilter(selectedFilter, to: item)
+    }
+
+    private func applyMuteAndRate() {
+        player?.isMuted = isMuted
+        if let player, player.rate > 0 {
+            player.rate = Float(playbackRate.rawValue)
+        }
     }
 
     private func togglePlayPause() {
@@ -153,7 +234,7 @@ struct VideoPlayerView: View {
             player.pause()
             isPlaying = false
         } else {
-            player.play()
+            player.rate = Float(playbackRate.rawValue)
             isPlaying = true
         }
     }
