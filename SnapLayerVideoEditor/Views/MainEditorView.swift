@@ -84,14 +84,13 @@ struct MainEditorView: View {
                 VStack(spacing: 0) {
                     topBar
                     editorCanvas
-                    if selectedOverlayID != nil {
-                        selectionInspector
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     bottomDock
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .navigationBarHidden(true)
+            .ignoresSafeArea(.keyboard)
         }
         .task { creditManager.checkAndResetCredits() }
         .onChange(of: videoPickerItem) { _, item in
@@ -356,116 +355,67 @@ struct MainEditorView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: - Selection inspector
+    // MARK: - Selection inspector (single horizontal strip)
 
     private var selectionInspector: some View {
-        VStack(spacing: 10) {
-            HStack(spacing: 12) {
-                Button {
-                    duplicateSelected()
-                } label: {
-                    inspectorChip("Duplicate", systemImage: "plus.square.on.square")
-                }
-                Button {
-                    copySelected()
-                } label: {
-                    inspectorChip("Copy", systemImage: "doc.on.doc")
-                }
-                if clipboardOverlay != nil {
-                    Button {
-                        pasteClipboard()
-                    } label: {
-                        inspectorChip("Paste", systemImage: "doc.on.clipboard")
+        VStack(spacing: 6) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    selectionChip("Duplicate", systemImage: "plus.square.on.square", action: duplicateSelected)
+                    selectionChip("Copy", systemImage: "doc.on.doc", action: copySelected)
+                    if clipboardOverlay != nil {
+                        selectionChip("Paste", systemImage: "doc.on.clipboard", action: pasteClipboard)
                     }
-                }
-                Button {
-                    centerSelected()
-                } label: {
-                    inspectorChip("Center", systemImage: "dot.scope")
-                }
-                Button {
-                    bringSelectedForward()
-                } label: {
-                    inspectorChip("Front", systemImage: "square.2.layers.3d.top.filled")
-                }
-                if case .text = selectedOverlay()?.type {
-                    Button {
-                        beginEditSelectedText()
-                    } label: {
-                        inspectorChip("Edit", systemImage: "pencil")
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-
-            HStack(spacing: 12) {
-                Button {
-                    toggleFlipHorizontal()
-                } label: {
-                    inspectorChip("Flip H", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")
-                }
-                Button {
-                    toggleFlipVertical()
-                } label: {
-                    inspectorChip("Flip V", systemImage: "arrow.up.and.down.righttriangle.up.righttriangle.down")
-                }
-                Button {
-                    rotateSelected90()
-                } label: {
-                    inspectorChip("Rotate 90", systemImage: "rotate.right")
-                }
-                Button {
-                    toggleLockSelected()
-                } label: {
-                    inspectorChip(
+                    selectionChip("Center", systemImage: "dot.scope", action: centerSelected)
+                    selectionChip("Front", systemImage: "square.2.layers.3d.top.filled", action: bringSelectedForward)
+                    selectionChip("Flip H", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right", action: toggleFlipHorizontal)
+                    selectionChip("Flip V", systemImage: "arrow.up.and.down.righttriangle.up.righttriangle.down", action: toggleFlipVertical)
+                    selectionChip("Rotate", systemImage: "rotate.right", action: rotateSelected90)
+                    selectionChip(
                         selectedOverlay()?.isLocked == true ? "Unlock" : "Lock",
-                        systemImage: selectedOverlay()?.isLocked == true ? "lock.open.fill" : "lock.fill"
+                        systemImage: selectedOverlay()?.isLocked == true ? "lock.open.fill" : "lock.fill",
+                        action: toggleLockSelected
                     )
-                }
-                if case .text = selectedOverlay()?.type {
-                    Button {
-                        toggleOutlineSelected()
-                    } label: {
-                        inspectorChip(
-                            selectedOverlay()?.showOutline == true ? "Outline On" : "Outline",
-                            systemImage: "text.badge.checkmark"
-                        )
-                    }
-                    Button {
-                        toggleBackgroundSelected()
-                    } label: {
-                        inspectorChip(
-                            selectedOverlay()?.hasBackground == true ? "BG On" : "BG",
-                            systemImage: "rectangle.fill.on.rectangle.fill"
-                        )
-                    }
-                }
-                Spacer(minLength: 0)
-            }
+                    selectionChip("L", systemImage: "align.horizontal.left") { alignSelected(x: 0.18) }
+                    selectionChip("R", systemImage: "align.horizontal.right") { alignSelected(x: 0.82) }
+                    selectionChip("T", systemImage: "align.vertical.top") { alignSelected(y: 0.18) }
+                    selectionChip("B", systemImage: "align.vertical.bottom") { alignSelected(y: 0.82) }
 
-            HStack(spacing: 8) {
-                Text("Align")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.7))
-                Button { alignSelected(x: 0.18) } label: {
-                    inspectorChip("L", systemImage: "align.horizontal.left")
+                    if case .text = selectedOverlay()?.type {
+                        selectionChip("Edit", systemImage: "pencil", action: beginEditSelectedText)
+                        selectionChip(
+                            selectedOverlay()?.showOutline == true ? "Outline✓" : "Outline",
+                            systemImage: "text.badge.checkmark",
+                            action: toggleOutlineSelected
+                        )
+                        selectionChip(
+                            selectedOverlay()?.hasBackground == true ? "BG✓" : "BG",
+                            systemImage: "rectangle.fill.on.rectangle.fill",
+                            action: toggleBackgroundSelected
+                        )
+                    }
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            selectedOverlayID = nil
+                        }
+                    } label: {
+                        Label("Done", systemImage: "xmark")
+                            .font(.caption.weight(.bold))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color.white.opacity(0.14), in: Capsule())
+                            .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
                 }
-                Button { alignSelected(x: 0.82) } label: {
-                    inspectorChip("R", systemImage: "align.horizontal.right")
-                }
-                Button { alignSelected(y: 0.18) } label: {
-                    inspectorChip("T", systemImage: "align.vertical.top")
-                }
-                Button { alignSelected(y: 0.82) } label: {
-                    inspectorChip("B", systemImage: "align.vertical.bottom")
-                }
-                Spacer(minLength: 0)
+                .padding(.horizontal, 14)
             }
 
             if let index = selectedOverlayIndex {
-                HStack {
+                HStack(spacing: 10) {
                     Text("Opacity")
-                        .font(.caption.weight(.semibold))
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.7))
                     Slider(
                         value: Binding(
@@ -477,51 +427,74 @@ struct MainEditorView: View {
                         if !editing { history.checkpoint(overlays) }
                     }
                     .tint(EditorTheme.cyan)
+                    .controlSize(.small)
                 }
+                .padding(.horizontal, 16)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(EditorTheme.panel)
+    }
+
+    private func selectionChip(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.white.opacity(0.1), in: Capsule())
+                .foregroundStyle(.white)
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Bottom dock
 
     private var bottomDock: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
             toolSwitcher
 
+            // Only one content area at a time: selection tools OR active tool panel.
             Group {
-                if pickerManager.videoURL == nil {
+                if selectedOverlayID != nil {
+                    selectionInspector
+                        .transition(.opacity)
+                } else if pickerManager.videoURL == nil {
                     emptyImportDock
                 } else {
-                    switch selectedTool {
-                    case .filters:
-                        filterStrip
-                    case .text:
-                        textToolPanel
-                    case .stickers:
-                        stickerToolPanel
-                    case .draw:
-                        drawToolPanel
-                    case .adjust:
-                        adjustPanel
-                    case .trim:
-                        trimPanel
-                    }
+                    activeToolPanel
+                        .transition(.opacity)
                 }
             }
-            .frame(minHeight: 86)
+            .frame(maxHeight: 130, alignment: .top)
+            .clipped()
         }
-        .padding(.top, 12)
-        .padding(.bottom, 10)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
         .background(
             EditorTheme.panel
                 .overlay(alignment: .top) {
                     LinearGradient(colors: [EditorTheme.cyan.opacity(0.25), .clear], startPoint: .leading, endPoint: .trailing)
                         .frame(height: 1)
                 }
+                .ignoresSafeArea(edges: .bottom)
         )
+    }
+
+    @ViewBuilder
+    private var activeToolPanel: some View {
+        switch selectedTool {
+        case .filters:
+            filterStrip
+        case .text:
+            textToolPanel
+        case .stickers:
+            stickerToolPanel
+        case .draw:
+            drawToolPanel
+        case .adjust:
+            adjustPanel
+        case .trim:
+            trimPanel
+        }
     }
 
     private var toolSwitcher: some View {
@@ -535,6 +508,7 @@ struct MainEditorView: View {
                     Button {
                         guard !disabled else { return }
                         withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                            selectedOverlayID = nil
                             selectedTool = tool
                         }
                     } label: {
@@ -609,28 +583,8 @@ struct MainEditorView: View {
     }
 
     private var textToolPanel: some View {
-        VStack(spacing: 10) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(EditorTheme.quickEmojis, id: \.self) { emoji in
-                        Button {
-                            addQuickEmoji(emoji)
-                        } label: {
-                            Text(emoji)
-                                .font(.title2)
-                                .frame(width: 44, height: 44)
-                                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 16)
-            }
-
-            HStack(spacing: 12) {
-                PhotosPicker(selection: $videoPickerItem, matching: .videos) {
-                    dockAction("Import", systemImage: "video.badge.plus")
-                }
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
                 Button {
                     editingExistingText = false
                     draftText = ""
@@ -643,62 +597,77 @@ struct MainEditorView: View {
                 } label: {
                     dockAction("Add Text", systemImage: "plus.bubble.fill", emphasized: true)
                 }
+                .frame(width: 88)
+
+                ForEach(EditorTheme.quickEmojis, id: \.self) { emoji in
+                    Button {
+                        addQuickEmoji(emoji)
+                    } label: {
+                        Text(emoji)
+                            .font(.title2)
+                            .frame(width: 52, height: 72)
+                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+
                 Button {
                     checkpointAndClearOverlays()
                 } label: {
                     dockAction("Clear", systemImage: "trash")
                 }
+                .frame(width: 72)
                 .disabled(overlays.isEmpty)
                 .opacity(overlays.isEmpty ? 0.4 : 1)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 14)
         }
     }
 
     private var stickerToolPanel: some View {
-        VStack(spacing: 10) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(EditorTheme.quickEmojis, id: \.self) { emoji in
-                        Button {
-                            addQuickEmoji(emoji)
-                        } label: {
-                            Text(emoji)
-                                .font(.title2)
-                                .frame(width: 44, height: 44)
-                                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 16)
-            }
-
-            HStack(spacing: 12) {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
                 Button {
                     showStickerSymbols = true
                 } label: {
                     dockAction("Symbols", systemImage: "face.smiling.fill", emphasized: true)
                 }
+                .frame(width: 88)
+
                 PhotosPicker(selection: $stickerPickerItem, matching: .images) {
                     dockAction("Photo", systemImage: "photo.on.rectangle")
                 }
+                .frame(width: 72)
+
                 Button {
                     Task { await captureFrameAsSticker() }
                 } label: {
                     dockAction("Capture", systemImage: "camera.viewfinder")
                 }
-                .disabled(pickerManager.videoURL == nil)
-                .opacity(pickerManager.videoURL == nil ? 0.4 : 1)
+                .frame(width: 80)
+
+                ForEach(EditorTheme.quickEmojis, id: \.self) { emoji in
+                    Button {
+                        addQuickEmoji(emoji)
+                    } label: {
+                        Text(emoji)
+                            .font(.title2)
+                            .frame(width: 52, height: 72)
+                            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+
                 Button {
                     checkpointAndClearOverlays()
                 } label: {
                     dockAction("Clear", systemImage: "trash")
                 }
+                .frame(width: 72)
                 .disabled(overlays.isEmpty)
                 .opacity(overlays.isEmpty ? 0.4 : 1)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 14)
         }
     }
 
@@ -722,22 +691,16 @@ struct MainEditorView: View {
 
     private var adjustPanel: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: 14) {
-                PhotosPicker(selection: $videoPickerItem, matching: .videos) {
-                    dockAction("Import", systemImage: "video.badge.plus", emphasized: true)
-                }
-                .frame(width: 88)
-
-                VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                adjustCard(width: 200) {
                     labeledSlider("Brightness", value: $adjustments.brightness, range: -0.5...0.5)
                     labeledSlider("Contrast", value: $adjustments.contrast, range: 0.5...1.5)
                     labeledSlider("Saturation", value: $adjustments.saturation, range: 0...2)
                 }
-                .frame(width: 210)
 
-                VStack(alignment: .leading, spacing: 8) {
+                adjustCard(width: 170) {
                     Text("Aspect")
-                        .font(.caption.weight(.semibold))
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.7))
                     Picker("Aspect", selection: $aspectGuide) {
                         ForEach(AspectGuide.allCases) { guide in
@@ -750,48 +713,49 @@ struct MainEditorView: View {
                         get: { Double(volume) },
                         set: { volume = Float($0) }
                     ), range: 0...1)
-
-                    Toggle("Loop", isOn: $isLooping)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .tint(EditorTheme.cyan)
                 }
-                .frame(width: 220)
 
-                VStack(spacing: 10) {
+                adjustCard(width: 130) {
+                    Toggle(isOn: $isLooping) {
+                        Text("Loop")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .tint(EditorTheme.cyan)
+
+                    Toggle(isOn: $mirrorVideo) {
+                        Text("Mirror")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .tint(EditorTheme.cyan)
+
                     Button {
                         isMuted.toggle()
                     } label: {
-                        dockAction(isMuted ? "Unmute" : "Mute", systemImage: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        Label(isMuted ? "Unmute" : "Mute", systemImage: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(Color.white.opacity(0.1), in: Capsule())
+                            .foregroundStyle(.white)
                     }
-                    Menu {
-                        ForEach(PlaybackRate.allCases) { rate in
-                            Button(rate.label) { playbackRate = rate }
-                        }
-                    } label: {
-                        dockAction(playbackRate.label, systemImage: "gauge.with.dots.needle.33percent")
-                    }
-                    Button {
-                        adjustments = .default
-                    } label: {
-                        dockAction("Reset Adj", systemImage: "arrow.triangle.2.circlepath")
-                    }
-                    Button {
-                        confirmReset = true
-                    } label: {
-                        dockAction("Reset", systemImage: "arrow.counterclockwise")
-                    }
+                    .buttonStyle(.plain)
                 }
-                .frame(width: 100)
 
-                VStack(spacing: 10) {
-                    Toggle("Mirror", isOn: $mirrorVideo)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .tint(EditorTheme.cyan)
+                adjustCard(width: 130) {
+                    Text("Speed")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.7))
+                    Picker("Speed", selection: $playbackRate) {
+                        ForEach(PlaybackRate.allCases) { rate in
+                            Text(rate.label).tag(rate)
+                        }
+                    }
+                    .pickerStyle(.segmented)
 
-                    Text("Export")
-                        .font(.caption.weight(.semibold))
+                    Text("Quality")
+                        .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white.opacity(0.7))
                     Picker("Quality", selection: $exportQuality) {
                         ForEach(ExportQuality.allCases) { quality in
@@ -799,52 +763,99 @@ struct MainEditorView: View {
                         }
                     }
                     .pickerStyle(.segmented)
+                }
 
+                adjustCard(width: 110) {
                     Button {} label: {
-                        dockAction("Compare", systemImage: "eye")
+                        Label("Compare", systemImage: "eye")
+                            .font(.caption.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(EditorTheme.cyan.opacity(0.9), in: Capsule())
+                            .foregroundStyle(.black)
                     }
+                    .buttonStyle(.plain)
                     .simultaneousGesture(
                         DragGesture(minimumDistance: 0)
                             .onChanged { _ in showOriginal = true }
                             .onEnded { _ in showOriginal = false }
                     )
 
-                    Text("Hold eye to compare")
-                        .font(.caption2)
-                        .foregroundStyle(.white.opacity(0.55))
-                        .multilineTextAlignment(.center)
+                    Button {
+                        adjustments = .default
+                    } label: {
+                        Label("Reset Adj", systemImage: "arrow.triangle.2.circlepath")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(Color.white.opacity(0.1), in: Capsule())
+                            .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        confirmReset = true
+                    } label: {
+                        Label("Reset All", systemImage: "arrow.counterclockwise")
+                            .font(.caption.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(Color.white.opacity(0.1), in: Capsule())
+                            .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .frame(width: 140)
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 14)
         }
+    }
+
+    private func adjustCard<Content: View>(width: CGFloat, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            content()
+        }
+        .padding(10)
+        .frame(width: width, alignment: .topLeading)
+        .frame(height: 118, alignment: .top)
+        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private var trimPanel: some View {
         let duration = max(pickerManager.duration, 0.01)
-        return VStack(spacing: 10) {
+        return VStack(spacing: 8) {
             HStack {
                 Text("In \(formatTime(trimStart))")
-                    .font(.caption.weight(.semibold))
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.75))
                     .monospacedDigit()
                 Spacer()
-                Text("Selection \(formatTime(max(trimEnd - trimStart, 0)))")
+                Text(formatTime(max(trimEnd - trimStart, 0)))
                     .font(.caption.weight(.bold))
                     .foregroundStyle(EditorTheme.cyan)
                     .monospacedDigit()
                 Spacer()
                 Text("Out \(formatTime(trimEnd))")
-                    .font(.caption.weight(.semibold))
+                    .font(.caption2.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.75))
                     .monospacedDigit()
+                Button {
+                    trimStart = 0
+                    trimEnd = pickerManager.duration
+                } label: {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(8)
+                        .background(Color.white.opacity(0.1), in: Circle())
+                }
+                .buttonStyle(.plain)
             }
 
-            HStack {
-                Text("Start")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.7))
-                    .frame(width: 40, alignment: .leading)
+            HStack(spacing: 8) {
+                Text("In")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .frame(width: 22, alignment: .leading)
                 Slider(
                     value: Binding(
                         get: { trimStart },
@@ -857,11 +868,11 @@ struct MainEditorView: View {
                 .tint(EditorTheme.cyan)
             }
 
-            HStack {
-                Text("End")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.white.opacity(0.7))
-                    .frame(width: 40, alignment: .leading)
+            HStack(spacing: 8) {
+                Text("Out")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .frame(width: 22, alignment: .leading)
                 Slider(
                     value: Binding(
                         get: { trimEnd },
@@ -872,15 +883,6 @@ struct MainEditorView: View {
                     in: 0...duration
                 )
                 .tint(EditorTheme.amber)
-            }
-
-            HStack(spacing: 12) {
-                Button {
-                    trimStart = 0
-                    trimEnd = pickerManager.duration
-                } label: {
-                    dockAction("Reset Trim", systemImage: "arrow.counterclockwise")
-                }
             }
         }
         .padding(.horizontal, 16)
@@ -1058,39 +1060,31 @@ struct MainEditorView: View {
         .buttonStyle(.plain)
     }
 
-    private func inspectorChip(_ title: String, systemImage: String) -> some View {
-        Label(title, systemImage: systemImage)
-            .font(.caption.weight(.semibold))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(Color.white.opacity(0.1), in: Capsule())
-            .foregroundStyle(.white)
-    }
-
     private func dockAction(_ title: String, systemImage: String, emphasized: Bool = false) -> some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 4) {
             Image(systemName: systemImage)
-                .font(.title3.weight(.semibold))
+                .font(.body.weight(.semibold))
             Text(title)
                 .font(.caption2.weight(.semibold))
+                .lineLimit(1)
         }
         .foregroundStyle(emphasized ? .black : .white)
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 14)
+        .padding(.vertical, 10)
         .background(
             emphasized ? AnyShapeStyle(EditorTheme.cyan.gradient) : AnyShapeStyle(Color.white.opacity(0.08)),
-            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
         )
     }
 
     private func labeledSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
-        HStack {
+        VStack(alignment: .leading, spacing: 2) {
             Text(title)
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.7))
-                .frame(width: 72, alignment: .leading)
             Slider(value: value, in: range)
                 .tint(EditorTheme.cyan)
+                .controlSize(.small)
         }
     }
 
