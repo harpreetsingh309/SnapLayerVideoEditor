@@ -10,6 +10,22 @@ open /Users/harpreetsingh/Desktop/SnapLayerVideoEditor/SnapLayerVideoEditor.xcod
 
 Also open the same folder in Cursor for continued edits.
 
+## Publish legal pages (required for App Store Connect)
+
+Your GitHub CLI token may be expired. Re-auth, then publish:
+
+```bash
+gh auth login -h github.com
+chmod +x docs/publish.sh && ./docs/publish.sh
+```
+
+Pages URLs (after publish):
+
+- https://harpreetsingh309.github.io/snaplayer-legal/privacy.html
+- https://harpreetsingh309.github.io/snaplayer-legal/support.html
+
+Listing copy: `Configuration/AppStoreListing.txt`
+
 ## Features
 
 - Import videos via PhotosPicker  
@@ -24,12 +40,14 @@ Also open the same folder in Cursor for continued edits.
 ```
 SnapLayerVideoEditor/
 ├── App/SnapLayerVideoEditorApp.swift
+├── App/AppLegal.swift
 ├── Models/OverlayItem.swift
 ├── Managers/
 │   ├── CreditManager.swift
 │   ├── VideoPickerManager.swift
 │   ├── FilterManager.swift
-│   └── ExportManager.swift
+│   ├── ExportManager.swift
+│   └── StoreKitEntitlementSync.swift
 ├── Views/
 │   ├── MainEditorView.swift
 │   ├── VideoPlayerView.swift
