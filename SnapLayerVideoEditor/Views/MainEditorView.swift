@@ -16,6 +16,7 @@ struct MainEditorView: View {
     @State private var showTextSheet = false
     @State private var showStickerSymbols = false
     @State private var showPaywall = false
+    @State private var showExportReview = false
     @State private var isExporting = false
     @State private var exportProgress: Double = 0
     @State private var alertMessage: String?
@@ -71,6 +72,10 @@ struct MainEditorView: View {
         overlays.firstIndex { $0.id == selectedOverlayID }
     }
 
+    private var hasImportedVideo: Bool {
+        pickerManager.videoURL != nil
+    }
+
     var body: some View {
         NavigationStack {
             ZStack {
@@ -116,6 +121,30 @@ struct MainEditorView: View {
         .sheet(isPresented: $showPaywall) {
             PaywallSheet(creditManager: creditManager)
         }
+        .fullScreenCover(isPresented: $showExportReview) {
+            if let url = pickerManager.videoURL {
+                ExportReviewView(
+                    videoURL: url,
+                    overlays: overlays,
+                    filter: selectedFilter,
+                    adjustments: adjustments,
+                    trimStart: trimStart,
+                    trimEnd: trimEnd > 0 ? trimEnd : pickerManager.duration,
+                    mirrorVideo: mirrorVideo,
+                    canvasSize: canvasSize,
+                    creditManager: creditManager,
+                    exportQuality: $exportQuality,
+                    onFinished: { exported in
+                        shareURL = exported
+                        showExportReview = false
+                    },
+                    onNeedPaywall: {
+                        showExportReview = false
+                        showPaywall = true
+                    }
+                )
+            }
+        }
         .sheet(item: Binding(
             get: { shareURL.map(IdentifiableURL.init) },
             set: { shareURL = $0?.url }
@@ -138,12 +167,8 @@ struct MainEditorView: View {
         } message: {
             Text("This clears overlays, filters, adjustments, trim, and playback settings.")
         }
-        .overlay {
-            if isExporting {
-                exportHUD
-            }
-        }
         .animation(.easeInOut(duration: 0.25), value: selectedOverlayID)
+        .animation(.easeInOut(duration: 0.25), value: selectedTool)
     }
 
     // MARK: - Top bar
@@ -181,6 +206,18 @@ struct MainEditorView: View {
                 }
             }
 
+            PhotosPicker(selection: $videoPickerItem, matching: .videos) {
+                Label(
+                    hasImportedVideo ? "Replace" : "Import",
+                    systemImage: "photo.on.rectangle.angled"
+                )
+                .font(.subheadline.weight(.bold))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(EditorTheme.amber.gradient, in: Capsule())
+                .foregroundStyle(.black)
+            }
+
             if !creditManager.hasUnlimitedPro && creditManager.remainingCredits == 0 {
                 Button {
                     showPaywall = true
@@ -195,7 +232,7 @@ struct MainEditorView: View {
             }
 
             Button {
-                Task { await exportTapped() }
+                openExportReview()
             } label: {
                 Label("Export", systemImage: "square.and.arrow.up")
                     .font(.subheadline.weight(.bold))
@@ -204,7 +241,7 @@ struct MainEditorView: View {
                     .background(EditorTheme.cyan.gradient, in: Capsule())
                     .foregroundStyle(.black)
             }
-            .disabled(pickerManager.videoURL == nil || isExporting)
+            .disabled(pickerManager.videoURL == nil)
             .opacity(pickerManager.videoURL == nil ? 0.45 : 1)
         }
         .padding(.horizontal, 14)
@@ -242,6 +279,8 @@ struct MainEditorView: View {
                     ProgressView("Loading video…")
                         .tint(EditorTheme.cyan)
                         .foregroundStyle(.white)
+                } else if pickerManager.videoURL == nil {
+                    importHeroCTA
                 } else {
                     VideoPlayerView(
                         videoURL: pickerManager.videoURL,
@@ -279,6 +318,41 @@ struct MainEditorView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var importHeroCTA: some View {
+        VStack(spacing: 22) {
+            ZStack {
+                Circle()
+                    .fill(EditorTheme.amber.opacity(0.18))
+                    .frame(width: 120, height: 120)
+                Image(systemName: "photo.on.rectangle.angled")
+                    .font(.system(size: 46, weight: .semibold))
+                    .foregroundStyle(EditorTheme.amber)
+            }
+
+            VStack(spacing: 8) {
+                Text("Import from Gallery")
+                    .font(.system(size: 28, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+                Text("Pick a video from Photos to start editing\nwith filters, text, and stickers.")
+                    .multilineTextAlignment(.center)
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.7))
+            }
+
+            PhotosPicker(selection: $videoPickerItem, matching: .videos) {
+                Label("Choose Video", systemImage: "plus.circle.fill")
+                    .font(.headline.weight(.bold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 28)
+                    .padding(.vertical, 16)
+                    .background(EditorTheme.amber.gradient, in: Capsule())
+                    .shadow(color: EditorTheme.amber.opacity(0.35), radius: 16, y: 6)
+            }
+        }
+        .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -418,19 +492,23 @@ struct MainEditorView: View {
             toolSwitcher
 
             Group {
-                switch selectedTool {
-                case .filters:
-                    filterStrip
-                case .text:
-                    textToolPanel
-                case .stickers:
-                    stickerToolPanel
-                case .draw:
-                    drawToolPanel
-                case .adjust:
-                    adjustPanel
-                case .trim:
-                    trimPanel
+                if pickerManager.videoURL == nil {
+                    emptyImportDock
+                } else {
+                    switch selectedTool {
+                    case .filters:
+                        filterStrip
+                    case .text:
+                        textToolPanel
+                    case .stickers:
+                        stickerToolPanel
+                    case .draw:
+                        drawToolPanel
+                    case .adjust:
+                        adjustPanel
+                    case .trim:
+                        trimPanel
+                    }
                 }
             }
             .frame(minHeight: 86)
@@ -447,36 +525,52 @@ struct MainEditorView: View {
     }
 
     private var toolSwitcher: some View {
-        HStack(spacing: 8) {
-            ForEach(EditorTool.allCases) { tool in
-                Button {
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
-                        selectedTool = tool
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(EditorTool.allCases) { tool in
+                    let isSelected = selectedTool == tool
+                    let needsVideo = toolRequiresVideo(tool)
+                    let disabled = needsVideo && pickerManager.videoURL == nil
+
+                    Button {
+                        guard !disabled else { return }
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                            selectedTool = tool
+                        }
+                    } label: {
+                        VStack(spacing: 5) {
+                            Image(systemName: tool.systemImage)
+                                .font(.body.weight(.semibold))
+                            Text(tool.title)
+                                .font(.caption2.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(isSelected ? Color.black : Color.white.opacity(0.7))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background {
+                            if isSelected {
+                                Capsule().fill(EditorTheme.cyan.gradient)
+                            } else {
+                                Capsule().fill(Color.white.opacity(0.07))
+                            }
+                        }
+                        .overlay {
+                            Capsule()
+                                .strokeBorder(
+                                    isSelected ? Color.clear : Color.white.opacity(0.1),
+                                    lineWidth: 1
+                                )
+                        }
                     }
-                    if tool == .text, pickerManager.videoURL != nil {
-                        // keep panel; user taps Add
-                    }
-                } label: {
-                    VStack(spacing: 4) {
-                        Image(systemName: tool.systemImage)
-                            .font(.body.weight(.semibold))
-                        Text(tool.title)
-                            .font(.caption2.weight(.semibold))
-                    }
-                    .foregroundStyle(selectedTool == tool ? .black : .white.opacity(0.75))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(
-                        selectedTool == tool ? AnyShapeStyle(EditorTheme.cyan.gradient) : AnyShapeStyle(Color.white.opacity(0.08)),
-                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    )
+                    .buttonStyle(.plain)
+                    .disabled(disabled)
+                    .opacity(disabled ? 0.35 : 1)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
-                .buttonStyle(.plain)
-                .disabled(toolRequiresVideo(tool) && pickerManager.videoURL == nil)
-                .opacity((toolRequiresVideo(tool) && pickerManager.videoURL == nil) ? 0.4 : 1)
             }
+            .padding(.horizontal, 14)
         }
-        .padding(.horizontal, 14)
     }
 
     private var filterStrip: some View {
@@ -794,25 +888,42 @@ struct MainEditorView: View {
 
     // MARK: - HUD / sheets
 
-    private var exportHUD: some View {
-        ZStack {
-            Color.black.opacity(0.55).ignoresSafeArea()
-            VStack(spacing: 16) {
-                ProgressView(value: exportProgress)
-                    .progressViewStyle(.linear)
-                    .tint(EditorTheme.cyan)
-                    .frame(width: 210)
-                Text("Exporting… \(Int(exportProgress * 100))%")
-                    .foregroundStyle(.white)
-                    .font(.headline)
+    private var emptyImportDock: some View {
+        PhotosPicker(selection: $videoPickerItem, matching: .videos) {
+            HStack(spacing: 12) {
+                Image(systemName: "photo.on.rectangle.angled")
+                    .font(.title2.weight(.semibold))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Import from Gallery")
+                        .font(.headline.weight(.bold))
+                    Text("Required before filters, text, and stickers")
+                        .font(.caption)
+                        .opacity(0.75)
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.bold))
             }
-            .padding(26)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(EditorTheme.cyan.opacity(0.35), lineWidth: 1)
-            }
+            .foregroundStyle(.black)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
+            .background(EditorTheme.amber.gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
+        .padding(.horizontal, 16)
+        .buttonStyle(.plain)
+    }
+
+    private func openExportReview() {
+        creditManager.checkAndResetCredits()
+        guard pickerManager.videoURL != nil else {
+            alertMessage = "Import a video first."
+            return
+        }
+        if !creditManager.hasUnlimitedPro && creditManager.remainingCredits == 0 {
+            showPaywall = true
+            return
+        }
+        showExportReview = true
     }
 
     private var addTextSheet: some View {
@@ -985,9 +1096,9 @@ struct MainEditorView: View {
 
     private func toolRequiresVideo(_ tool: EditorTool) -> Bool {
         switch tool {
-        case .filters, .adjust:
+        case .filters:
             return false
-        case .text, .stickers, .draw, .trim:
+        case .text, .stickers, .draw, .adjust, .trim:
             return true
         }
     }
@@ -1204,47 +1315,7 @@ struct MainEditorView: View {
 
     @MainActor
     private func exportTapped() async {
-        creditManager.checkAndResetCredits()
-
-        if !creditManager.hasUnlimitedPro && creditManager.remainingCredits == 0 {
-            showPaywall = true
-            return
-        }
-
-        guard let url = pickerManager.videoURL else {
-            alertMessage = "Import a video first."
-            return
-        }
-
-        isExporting = true
-        exportProgress = 0
-        defer { isExporting = false }
-
-        do {
-            let exported = try await ExportManager.exportVideo(
-                assetURL: url,
-                overlays: overlays,
-                filter: selectedFilter,
-                adjustments: adjustments,
-                trimStart: trimStart,
-                trimEnd: trimEnd > 0 ? trimEnd : nil,
-                mirrorVideo: mirrorVideo,
-                quality: exportQuality,
-                creditManager: creditManager,
-                canvasSize: canvasSize,
-                progress: { value in
-                    Task { @MainActor in
-                        exportProgress = value
-                    }
-                }
-            )
-            shareURL = exported
-            alertMessage = nil
-        } catch ExportError.noCreditsRemaining {
-            showPaywall = true
-        } catch {
-            alertMessage = error.localizedDescription
-        }
+        openExportReview()
     }
 }
 

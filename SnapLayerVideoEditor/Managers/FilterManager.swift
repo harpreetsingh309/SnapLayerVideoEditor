@@ -51,6 +51,7 @@ enum VideoFilter: String, CaseIterable, Identifiable {
 
 enum FilterManager {
     private static let context = CIContext(options: nil)
+    private static var thumbnailCache: [VideoFilter: UIImage] = [:]
 
     static func applyFilter(_ filter: VideoFilter, to inputCIImage: CIImage) -> CIImage {
         switch filter {
@@ -139,31 +140,77 @@ enum FilterManager {
         playerItem.videoComposition = composition
     }
 
-    static func thumbnail(for filter: VideoFilter, size: CGSize = CGSize(width: 72, height: 72)) -> UIImage {
+    static func thumbnail(for filter: VideoFilter, size: CGSize = CGSize(width: 96, height: 96)) -> UIImage {
+        if let cached = thumbnailCache[filter], cached.size == size {
+            return cached
+        }
+
+        let base = samplePhoto(size: size)
+        guard let ciImage = CIImage(image: base) else { return base }
+        let filtered = applyFilter(filter, to: ciImage)
+        let extent = filtered.extent.isInfinite ? CGRect(origin: .zero, size: size) : filtered.extent
+        guard let cgImage = context.createCGImage(filtered, from: extent) else { return base }
+        let image = UIImage(cgImage: cgImage)
+        thumbnailCache[filter] = image
+        return image
+    }
+
+    /// Photo-like preview used under every filter chip.
+    private static func samplePhoto(size: CGSize) -> UIImage {
         let renderer = UIGraphicsImageRenderer(size: size)
-        let base = renderer.image { ctx in
-            let colors = [
-                UIColor(red: 0.2, green: 0.55, blue: 0.95, alpha: 1),
-                UIColor(red: 0.95, green: 0.45, blue: 0.25, alpha: 1)
-            ]
-            let gradient = CGGradient(
+        return renderer.image { ctx in
+            let rect = CGRect(origin: .zero, size: size)
+
+            // Sky
+            let sky = CGGradient(
                 colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                colors: colors.map(\.cgColor) as CFArray,
+                colors: [
+                    UIColor(red: 0.45, green: 0.72, blue: 0.98, alpha: 1).cgColor,
+                    UIColor(red: 0.95, green: 0.78, blue: 0.55, alpha: 1).cgColor
+                ] as CFArray,
                 locations: [0, 1]
             )!
             ctx.cgContext.drawLinearGradient(
-                gradient,
+                sky,
                 start: .zero,
-                end: CGPoint(x: size.width, y: size.height),
+                end: CGPoint(x: 0, y: size.height * 0.62),
                 options: []
             )
-            UIColor.white.withAlphaComponent(0.35).setFill()
-            UIBezierPath(ovalIn: CGRect(x: 18, y: 18, width: 36, height: 36)).fill()
-        }
 
-        guard let ciImage = CIImage(image: base) else { return base }
-        let filtered = applyFilter(filter, to: ciImage)
-        guard let cgImage = context.createCGImage(filtered, from: filtered.extent) else { return base }
-        return UIImage(cgImage: cgImage)
+            // Water / ground
+            UIColor(red: 0.18, green: 0.42, blue: 0.55, alpha: 1).setFill()
+            UIBezierPath(rect: CGRect(x: 0, y: size.height * 0.55, width: size.width, height: size.height * 0.45)).fill()
+
+            UIColor(red: 0.22, green: 0.55, blue: 0.38, alpha: 1).setFill()
+            let hill = UIBezierPath()
+            hill.move(to: CGPoint(x: 0, y: size.height * 0.62))
+            hill.addCurve(
+                to: CGPoint(x: size.width, y: size.height * 0.58),
+                controlPoint1: CGPoint(x: size.width * 0.3, y: size.height * 0.48),
+                controlPoint2: CGPoint(x: size.width * 0.7, y: size.height * 0.7)
+            )
+            hill.addLine(to: CGPoint(x: size.width, y: size.height))
+            hill.addLine(to: CGPoint(x: 0, y: size.height))
+            hill.close()
+            hill.fill()
+
+            // Sun
+            UIColor(red: 1.0, green: 0.85, blue: 0.35, alpha: 1).setFill()
+            UIBezierPath(ovalIn: CGRect(x: size.width * 0.62, y: size.height * 0.12, width: size.width * 0.22, height: size.width * 0.22)).fill()
+
+            // Subject silhouette (person-ish)
+            UIColor(red: 0.12, green: 0.14, blue: 0.2, alpha: 0.85).setFill()
+            let head = CGRect(x: size.width * 0.28, y: size.height * 0.38, width: size.width * 0.18, height: size.width * 0.18)
+            UIBezierPath(ovalIn: head).fill()
+            let body = UIBezierPath(
+                roundedRect: CGRect(x: size.width * 0.24, y: size.height * 0.52, width: size.width * 0.26, height: size.height * 0.38),
+                cornerRadius: size.width * 0.08
+            )
+            body.fill()
+
+            // Soft vignette
+            UIColor.black.withAlphaComponent(0.12).setFill()
+            UIBezierPath(rect: rect).fill()
+        }
     }
 }

@@ -1,0 +1,255 @@
+import SwiftUI
+
+struct ExportReviewView: View {
+    let videoURL: URL
+    let overlays: [OverlayItem]
+    let filter: VideoFilter
+    let adjustments: ColorAdjustments
+    let trimStart: Double
+    let trimEnd: Double
+    let mirrorVideo: Bool
+    let canvasSize: CGSize
+    @Bindable var creditManager: CreditManager
+    @Binding var exportQuality: ExportQuality
+
+    var onFinished: (URL) -> Void
+    var onNeedPaywall: () -> Void
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var isExporting = false
+    @State private var progress: Double = 0
+    @State private var errorMessage: String?
+    @State private var exportedURL: URL?
+
+    private var trimLength: Double {
+        max(trimEnd - trimStart, 0)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                EditorTheme.canvasBackground
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        headerCard
+                        summaryCard
+                        qualityCard
+                        creditsCard
+
+                        if let errorMessage {
+                            Text(errorMessage)
+                                .font(.footnote)
+                                .foregroundStyle(EditorTheme.coral)
+                        }
+
+                        if let exportedURL {
+                            successCard(url: exportedURL)
+                        } else {
+                            exportButton
+                        }
+                    }
+                    .padding(20)
+                    .padding(.bottom, 28)
+                }
+
+                if isExporting {
+                    Color.black.opacity(0.55).ignoresSafeArea()
+                    VStack(spacing: 14) {
+                        ProgressView(value: progress)
+                            .tint(EditorTheme.cyan)
+                            .frame(width: 220)
+                        Text("Rendering… \(Int(progress * 100))%")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                    }
+                    .padding(24)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                }
+            }
+            .navigationTitle("Export")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Back") { dismiss() }
+                        .disabled(isExporting)
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private var headerCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Ready to export")
+                .font(.title2.bold())
+                .foregroundStyle(.white)
+            Text("Review your edit, pick quality, then save a polished MP4 to Photos.")
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.7))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(18)
+        .background(EditorTheme.panel, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private var summaryCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Edit summary")
+                .font(.headline)
+                .foregroundStyle(.white)
+
+            summaryRow("Filter", filter.displayName)
+            summaryRow("Overlays", "\(overlays.count)")
+            summaryRow("Trim", String(format: "%.1fs", trimLength))
+            summaryRow("Mirror", mirrorVideo ? "On" : "Off")
+            summaryRow(
+                "Adjust",
+                adjustments.isIdentity ? "Default" : "Custom"
+            )
+        }
+        .padding(18)
+        .background(EditorTheme.panel, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private var qualityCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Quality")
+                .font(.headline)
+                .foregroundStyle(.white)
+
+            HStack(spacing: 10) {
+                ForEach(ExportQuality.allCases) { quality in
+                    Button {
+                        exportQuality = quality
+                    } label: {
+                        Text(quality.title)
+                            .font(.subheadline.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                            .foregroundStyle(exportQuality == quality ? .black : .white)
+                            .background(
+                                exportQuality == quality
+                                    ? AnyShapeStyle(EditorTheme.cyan.gradient)
+                                    : AnyShapeStyle(Color.white.opacity(0.08)),
+                                in: RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(18)
+        .background(EditorTheme.panel, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private var creditsCard: some View {
+        HStack {
+            Image(systemName: "bolt.fill")
+                .foregroundStyle(EditorTheme.amber)
+            Text(creditManager.creditsLabel)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.white)
+            Spacer()
+        }
+        .padding(18)
+        .background(EditorTheme.panel, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private var exportButton: some View {
+        Button {
+            Task { await runExport() }
+        } label: {
+            Label("Export to Photos", systemImage: "square.and.arrow.down.fill")
+                .font(.headline.weight(.bold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 16)
+                .foregroundStyle(.black)
+                .background(EditorTheme.cyan.gradient, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(isExporting)
+    }
+
+    private func successCard(url: URL) -> some View {
+        VStack(spacing: 14) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 44))
+                .foregroundStyle(EditorTheme.cyan)
+            Text("Saved to Photos")
+                .font(.title3.bold())
+                .foregroundStyle(.white)
+            Text(creditManager.creditsLabel)
+                .font(.footnote)
+                .foregroundStyle(.white.opacity(0.7))
+
+            ShareLink(item: url) {
+                Label("Share video", systemImage: "square.and.arrow.up")
+                    .font(.headline.weight(.bold))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .foregroundStyle(.black)
+                    .background(EditorTheme.amber.gradient, in: Capsule())
+            }
+
+            Button("Done") {
+                onFinished(url)
+                dismiss()
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(.white.opacity(0.85))
+        }
+        .padding(22)
+        .frame(maxWidth: .infinity)
+        .background(EditorTheme.panel, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func summaryRow(_ title: String, _ value: String) -> some View {
+        HStack {
+            Text(title)
+                .foregroundStyle(.white.opacity(0.65))
+            Spacer()
+            Text(value)
+                .fontWeight(.semibold)
+                .foregroundStyle(.white)
+        }
+        .font(.subheadline)
+    }
+
+    @MainActor
+    private func runExport() async {
+        creditManager.checkAndResetCredits()
+        if !creditManager.hasUnlimitedPro && creditManager.remainingCredits == 0 {
+            onNeedPaywall()
+            return
+        }
+
+        isExporting = true
+        progress = 0
+        errorMessage = nil
+        defer { isExporting = false }
+
+        do {
+            let url = try await ExportManager.exportVideo(
+                assetURL: videoURL,
+                overlays: overlays,
+                filter: filter,
+                adjustments: adjustments,
+                trimStart: trimStart,
+                trimEnd: trimEnd > 0 ? trimEnd : nil,
+                mirrorVideo: mirrorVideo,
+                quality: exportQuality,
+                creditManager: creditManager,
+                canvasSize: canvasSize,
+                progress: { value in
+                    Task { @MainActor in progress = value }
+                }
+            )
+            exportedURL = url
+        } catch ExportError.noCreditsRemaining {
+            onNeedPaywall()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
