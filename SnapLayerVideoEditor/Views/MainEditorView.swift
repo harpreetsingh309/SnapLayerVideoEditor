@@ -5,12 +5,14 @@ import UIKit
 
 struct MainEditorView: View {
     @Bindable var creditManager: CreditManager
+    var onClose: (() -> Void)?
+
     @State private var pickerManager = VideoPickerManager()
     @State private var overlays: [OverlayItem] = []
     @State private var history = OverlayHistory()
     @State private var selectedOverlayID: UUID?
     @State private var selectedFilter: VideoFilter = .none
-    @State private var selectedTool: EditorTool = .filters
+    @State private var selectedTool: EditorTool
     @State private var videoPickerItem: PhotosPickerItem?
     @State private var stickerPickerItem: PhotosPickerItem?
     @State private var showTextSheet = false
@@ -64,34 +66,34 @@ struct MainEditorView: View {
         ("music.note", .cyan)
     ]
 
-    init(creditManager: CreditManager = CreditManager()) {
+    init(
+        creditManager: CreditManager = CreditManager(),
+        initialTool: EditorTool = .filters,
+        onClose: (() -> Void)? = nil
+    ) {
         self.creditManager = creditManager
+        self.onClose = onClose
+        _selectedTool = State(initialValue: initialTool)
     }
 
     private var selectedOverlayIndex: Int? {
         overlays.firstIndex { $0.id == selectedOverlayID }
     }
 
-    private var hasImportedVideo: Bool {
-        pickerManager.videoURL != nil
-    }
-
     var body: some View {
-        NavigationStack {
-            ZStack {
-                EditorTheme.canvasBackground
+        ZStack {
+            EditorTheme.canvasBackground
 
-                VStack(spacing: 0) {
-                    topBar
-                    editorCanvas
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    bottomDock
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+            VStack(spacing: 0) {
+                topBar
+                editorCanvas
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                bottomDock
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .navigationBarHidden(true)
-            .ignoresSafeArea(.keyboard)
         }
+        .navigationBarHidden(true)
+        .ignoresSafeArea(.keyboard)
         .task { creditManager.checkAndResetCredits() }
         .onChange(of: videoPickerItem) { _, item in
             Task { await pickerManager.loadVideo(from: item) }
@@ -174,6 +176,18 @@ struct MainEditorView: View {
 
     private var topBar: some View {
         HStack(spacing: 10) {
+            if let onClose {
+                Button(action: onClose) {
+                    Image(systemName: "chevron.left")
+                        .font(.body.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(Color.white.opacity(0.08), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Back to home")
+            }
+
             VStack(alignment: .leading, spacing: 2) {
                 Text("SnapLayer")
                     .font(.caption.weight(.bold))
@@ -203,18 +217,6 @@ struct MainEditorView: View {
                 iconButton(showGrid ? "grid" : "grid", tint: showGrid ? EditorTheme.cyan : .white) {
                     showGrid.toggle()
                 }
-            }
-
-            PhotosPicker(selection: $videoPickerItem, matching: .videos) {
-                Label(
-                    hasImportedVideo ? "Replace" : "Import",
-                    systemImage: "photo.on.rectangle.angled"
-                )
-                .font(.subheadline.weight(.bold))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(EditorTheme.amber.gradient, in: Capsule())
-                .foregroundStyle(.black)
             }
 
             if !creditManager.hasUnlimitedPro && creditManager.remainingCredits == 0 {
@@ -457,8 +459,6 @@ struct MainEditorView: View {
                 if selectedOverlayID != nil {
                     selectionInspector
                         .transition(.opacity)
-                } else if pickerManager.videoURL == nil {
-                    emptyImportDock
                 } else {
                     activeToolPanel
                         .transition(.opacity)
@@ -889,31 +889,6 @@ struct MainEditorView: View {
     }
 
     // MARK: - HUD / sheets
-
-    private var emptyImportDock: some View {
-        PhotosPicker(selection: $videoPickerItem, matching: .videos) {
-            HStack(spacing: 12) {
-                Image(systemName: "photo.on.rectangle.angled")
-                    .font(.title2.weight(.semibold))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Import from Gallery")
-                        .font(.headline.weight(.bold))
-                    Text("Required before filters, text, and stickers")
-                        .font(.caption)
-                        .opacity(0.75)
-                }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.footnote.weight(.bold))
-            }
-            .foregroundStyle(.black)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 16)
-            .background(EditorTheme.amber.gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        }
-        .padding(.horizontal, 16)
-        .buttonStyle(.plain)
-    }
 
     private func openExportReview() {
         creditManager.checkAndResetCredits()
