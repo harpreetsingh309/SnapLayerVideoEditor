@@ -1,0 +1,49 @@
+{
+  "identifier" : "SnapLayerProducts",
+  "nonRenewingSubscriptions" : [
+
+  ],
+  "products" : [
+    {
+      "displayPrice" : "1.99",
+      "familyShareable" : false,
+      "internalID" : "00000001",
+      "localizations" : [
+        {
+          "description" : "Add 10 more on-device video exports.",
+          "displayName" : "10 Extra Exports",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "com.snaplayer.extra10exports",
+      "referenceName" : "10 Extra Exports",
+      "type" : "Consumable"
+    },
+    {
+      "displayPrice" : "9.99",
+      "familyShareable" : false,
+      "internalID" : "00000002",
+      "localizations" : [
+        {
+          "description" : "Unlimited on-device exports forever.",
+          "displayName" : "SnapLayer Unlimited Pro",
+          "locale" : "en_US"
+        }
+      ],
+      "productID" : "com.snaplayer.unlimited_pro",
+      "referenceName" : "Unlimited Pro",
+      "type" : "NonConsumable"
+    }
+  ],
+  "settings" : {
+    "_applicationInternalID" : "0000000000",
+    "_developerTeamID" : "6757XQF27Y"
+  },
+  "subscriptionGroups" : [
+
+  ],
+  "version" : {
+    "major" : 3,
+    "minor" : 0
+  }
+}

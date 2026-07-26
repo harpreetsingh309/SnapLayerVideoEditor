@@ -1,0 +1,44 @@
+NAME
+SnapLayer
+
+SUBTITLE (≤30)
+Private On-Device Video Edit
+
+PROMOTIONAL TEXT (≤170)
+Edit videos with text, stickers, and cinematic filters — everything stays on your iPhone.
+
+DESCRIPTION
+SnapLayer is a fast, private video editor that never uploads your clips. Import from Photos, layer text and stickers, apply instant Core Image filters, and export polished MP4s straight back to your Camera Roll — all on-device.
+
+• 100% private — zero uploads, zero accounts
+• Instant filter engine (Noir, Chrome, Vintage, Warm, Vivid)
+• Drag, pinch, and rotate text & sticker overlays
+• Looping preview with timeline scrubbing
+• 3 free exports per day; unlock more or go Unlimited Pro
+
+Your videos never leave your device. SnapLayer was built for creators who want speed without surrendering privacy.
+
+KEYWORDS
+video editor,overlay,text on video,stickers,filters,private,on device,mp4,reels,stories,no upload
+
+CATEGORY
+Photo & Video
+
+AGE RATING
+4+
+
+PRIVACY
+Data Not Collected
+
+SUPPORT URL
+https://harpreetsingh309.github.io/snaplayer-legal/support.html
+
+PRIVACY URL
+https://harpreetsingh309.github.io/snaplayer-legal/privacy.html
+
+MARKETING URL
+https://harpreetsingh309.github.io/snaplayer-legal/
+
+IAP
+com.snaplayer.extra10exports — Consumable — 10 Extra Exports
+com.snaplayer.unlimited_pro — Non-Consumable — Unlimited Pro
