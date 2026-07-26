@@ -7,7 +7,7 @@ struct SnapLayerVideoEditorApp: App {
 
     var body: some Scene {
         WindowGroup {
-            MainEditorView(creditManager: creditManager)
+            RootView(creditManager: creditManager)
                 .preferredColorScheme(.dark)
                 .task {
                     await StoreKitEntitlementSync.syncUnlimitedPro(into: creditManager)
