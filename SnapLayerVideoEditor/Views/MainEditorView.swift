@@ -25,6 +25,15 @@ struct MainEditorView: View {
     @State private var showGrid = false
     @State private var shareURL: URL?
 
+    @State private var isLooping = true
+    @State private var volume: Float = 1
+    @State private var adjustments = ColorAdjustments.default
+    @State private var aspectGuide: AspectGuide = .free
+    @State private var trimStart: Double = 0
+    @State private var trimEnd: Double = 0
+    @State private var draftShowOutline = false
+    @State private var confirmReset = false
+
     @State private var draftText = ""
     @State private var draftTextColor: Color = .white
     @State private var draftFontStyle: OverlayFontStyle = .rounded
@@ -75,6 +84,10 @@ struct MainEditorView: View {
         .onChange(of: videoPickerItem) { _, item in
             Task { await pickerManager.loadVideo(from: item) }
         }
+        .onChange(of: pickerManager.duration) { _, duration in
+            trimStart = 0
+            trimEnd = duration
+        }
         .onChange(of: stickerPickerItem) { _, item in
             Task { await addSticker(from: item) }
         }
@@ -96,6 +109,14 @@ struct MainEditorView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(alertMessage ?? "")
+        }
+        .alert("Reset editor?", isPresented: $confirmReset) {
+            Button("Cancel", role: .cancel) {}
+            Button("Reset", role: .destructive) {
+                performFullReset()
+            }
+        } message: {
+            Text("This clears overlays, filters, adjustments, trim, and playback settings.")
         }
         .overlay {
             if isExporting {
@@ -205,14 +226,20 @@ struct MainEditorView: View {
                     VideoPlayerView(
                         videoURL: pickerManager.videoURL,
                         selectedFilter: selectedFilter,
+                        adjustments: adjustments,
+                        trimStart: trimStart,
+                        trimEnd: trimEnd > 0 ? trimEnd : pickerManager.duration,
                         isMuted: $isMuted,
-                        playbackRate: $playbackRate
+                        playbackRate: $playbackRate,
+                        isLooping: $isLooping,
+                        volume: $volume
                     )
 
                     OverlayCanvasView(
                         overlays: $overlays,
                         selectedOverlayID: $selectedOverlayID,
                         showGrid: showGrid,
+                        aspectGuide: aspectGuide,
                         onChanged: { history.checkpoint(overlays) }
                     )
                     .background(
@@ -261,6 +288,38 @@ struct MainEditorView: View {
                 Spacer(minLength: 0)
             }
 
+            HStack(spacing: 12) {
+                Button {
+                    toggleFlipHorizontal()
+                } label: {
+                    inspectorChip("Flip H", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right")
+                }
+                Button {
+                    toggleFlipVertical()
+                } label: {
+                    inspectorChip("Flip V", systemImage: "arrow.up.and.down.righttriangle.up.righttriangle.down")
+                }
+                Button {
+                    toggleLockSelected()
+                } label: {
+                    inspectorChip(
+                        selectedOverlay()?.isLocked == true ? "Unlock" : "Lock",
+                        systemImage: selectedOverlay()?.isLocked == true ? "lock.open.fill" : "lock.fill"
+                    )
+                }
+                if case .text = selectedOverlay()?.type {
+                    Button {
+                        toggleOutlineSelected()
+                    } label: {
+                        inspectorChip(
+                            selectedOverlay()?.showOutline == true ? "Outline On" : "Outline",
+                            systemImage: "text.badge.checkmark"
+                        )
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+
             if let index = selectedOverlayIndex {
                 HStack {
                     Text("Opacity")
@@ -300,6 +359,8 @@ struct MainEditorView: View {
                     stickerToolPanel
                 case .adjust:
                     adjustPanel
+                case .trim:
+                    trimPanel
                 }
             }
             .frame(minHeight: 86)
@@ -341,8 +402,8 @@ struct MainEditorView: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .disabled(tool != .filters && tool != .adjust && pickerManager.videoURL == nil)
-                .opacity((tool != .filters && tool != .adjust && pickerManager.videoURL == nil) ? 0.4 : 1)
+                .disabled(toolRequiresVideo(tool) && pickerManager.videoURL == nil)
+                .opacity((toolRequiresVideo(tool) && pickerManager.videoURL == nil) ? 0.4 : 1)
             }
         }
         .padding(.horizontal, 14)
@@ -384,76 +445,220 @@ struct MainEditorView: View {
     }
 
     private var textToolPanel: some View {
-        HStack(spacing: 12) {
-            PhotosPicker(selection: $videoPickerItem, matching: .videos) {
-                dockAction("Import", systemImage: "video.badge.plus")
+        VStack(spacing: 10) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(EditorTheme.quickEmojis, id: \.self) { emoji in
+                        Button {
+                            addQuickEmoji(emoji)
+                        } label: {
+                            Text(emoji)
+                                .font(.title2)
+                                .frame(width: 44, height: 44)
+                                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
             }
-            Button {
-                editingExistingText = false
-                draftText = ""
-                draftTextColor = .white
-                draftFontStyle = .rounded
-                draftFontSize = 32
-                showTextSheet = true
-            } label: {
-                dockAction("Add Text", systemImage: "plus.bubble.fill", emphasized: true)
+
+            HStack(spacing: 12) {
+                PhotosPicker(selection: $videoPickerItem, matching: .videos) {
+                    dockAction("Import", systemImage: "video.badge.plus")
+                }
+                Button {
+                    editingExistingText = false
+                    draftText = ""
+                    draftTextColor = .white
+                    draftFontStyle = .rounded
+                    draftFontSize = 32
+                    draftShowOutline = false
+                    showTextSheet = true
+                } label: {
+                    dockAction("Add Text", systemImage: "plus.bubble.fill", emphasized: true)
+                }
+                Button {
+                    checkpointAndClearOverlays()
+                } label: {
+                    dockAction("Clear", systemImage: "trash")
+                }
+                .disabled(overlays.isEmpty)
+                .opacity(overlays.isEmpty ? 0.4 : 1)
             }
-            Button {
-                checkpointAndClearOverlays()
-            } label: {
-                dockAction("Clear", systemImage: "trash")
-            }
-            .disabled(overlays.isEmpty)
-            .opacity(overlays.isEmpty ? 0.4 : 1)
+            .padding(.horizontal, 16)
         }
-        .padding(.horizontal, 16)
     }
 
     private var stickerToolPanel: some View {
-        HStack(spacing: 12) {
-            Button {
-                showStickerSymbols = true
-            } label: {
-                dockAction("Symbols", systemImage: "face.smiling.fill", emphasized: true)
+        VStack(spacing: 10) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(EditorTheme.quickEmojis, id: \.self) { emoji in
+                        Button {
+                            addQuickEmoji(emoji)
+                        } label: {
+                            Text(emoji)
+                                .font(.title2)
+                                .frame(width: 44, height: 44)
+                                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 16)
             }
-            PhotosPicker(selection: $stickerPickerItem, matching: .images) {
-                dockAction("Photo", systemImage: "photo.on.rectangle")
+
+            HStack(spacing: 12) {
+                Button {
+                    showStickerSymbols = true
+                } label: {
+                    dockAction("Symbols", systemImage: "face.smiling.fill", emphasized: true)
+                }
+                PhotosPicker(selection: $stickerPickerItem, matching: .images) {
+                    dockAction("Photo", systemImage: "photo.on.rectangle")
+                }
+                Button {
+                    checkpointAndClearOverlays()
+                } label: {
+                    dockAction("Clear", systemImage: "trash")
+                }
+                .disabled(overlays.isEmpty)
+                .opacity(overlays.isEmpty ? 0.4 : 1)
             }
-            Button {
-                checkpointAndClearOverlays()
-            } label: {
-                dockAction("Clear", systemImage: "trash")
-            }
-            .disabled(overlays.isEmpty)
-            .opacity(overlays.isEmpty ? 0.4 : 1)
+            .padding(.horizontal, 16)
         }
-        .padding(.horizontal, 16)
     }
 
     private var adjustPanel: some View {
-        HStack(spacing: 12) {
-            PhotosPicker(selection: $videoPickerItem, matching: .videos) {
-                dockAction("Import", systemImage: "video.badge.plus", emphasized: true)
-            }
-            Button {
-                isMuted.toggle()
-            } label: {
-                dockAction(isMuted ? "Unmute" : "Mute", systemImage: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-            }
-            Menu {
-                ForEach(PlaybackRate.allCases) { rate in
-                    Button(rate.label) { playbackRate = rate }
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top, spacing: 14) {
+                PhotosPicker(selection: $videoPickerItem, matching: .videos) {
+                    dockAction("Import", systemImage: "video.badge.plus", emphasized: true)
                 }
-            } label: {
-                dockAction(playbackRate.label, systemImage: "gauge.with.dots.needle.33percent")
+                .frame(width: 88)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    labeledSlider("Brightness", value: $adjustments.brightness, range: -0.5...0.5)
+                    labeledSlider("Contrast", value: $adjustments.contrast, range: 0.5...1.5)
+                    labeledSlider("Saturation", value: $adjustments.saturation, range: 0...2)
+                }
+                .frame(width: 210)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Aspect")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.7))
+                    Picker("Aspect", selection: $aspectGuide) {
+                        ForEach(AspectGuide.allCases) { guide in
+                            Text(guide.title).tag(guide)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+
+                    labeledSlider("Volume", value: Binding(
+                        get: { Double(volume) },
+                        set: { volume = Float($0) }
+                    ), range: 0...1)
+
+                    Toggle("Loop", isOn: $isLooping)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .tint(EditorTheme.cyan)
+                }
+                .frame(width: 220)
+
+                VStack(spacing: 10) {
+                    Button {
+                        isMuted.toggle()
+                    } label: {
+                        dockAction(isMuted ? "Unmute" : "Mute", systemImage: isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                    }
+                    Menu {
+                        ForEach(PlaybackRate.allCases) { rate in
+                            Button(rate.label) { playbackRate = rate }
+                        }
+                    } label: {
+                        dockAction(playbackRate.label, systemImage: "gauge.with.dots.needle.33percent")
+                    }
+                    Button {
+                        adjustments = .default
+                    } label: {
+                        dockAction("Reset Adj", systemImage: "arrow.triangle.2.circlepath")
+                    }
+                    Button {
+                        confirmReset = true
+                    } label: {
+                        dockAction("Reset", systemImage: "arrow.counterclockwise")
+                    }
+                }
+                .frame(width: 100)
             }
-            Button {
-                selectedFilter = .none
-                overlays.removeAll()
-                selectedOverlayID = nil
-                history.checkpoint(overlays)
-            } label: {
-                dockAction("Reset", systemImage: "arrow.counterclockwise")
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private var trimPanel: some View {
+        let duration = max(pickerManager.duration, 0.01)
+        return VStack(spacing: 10) {
+            HStack {
+                Text("In \(formatTime(trimStart))")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .monospacedDigit()
+                Spacer()
+                Text("Selection \(formatTime(max(trimEnd - trimStart, 0)))")
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(EditorTheme.cyan)
+                    .monospacedDigit()
+                Spacer()
+                Text("Out \(formatTime(trimEnd))")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.75))
+                    .monospacedDigit()
+            }
+
+            HStack {
+                Text("Start")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .frame(width: 40, alignment: .leading)
+                Slider(
+                    value: Binding(
+                        get: { trimStart },
+                        set: { newValue in
+                            trimStart = min(max(0, newValue), max(0, trimEnd - 0.2))
+                        }
+                    ),
+                    in: 0...duration
+                )
+                .tint(EditorTheme.cyan)
+            }
+
+            HStack {
+                Text("End")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .frame(width: 40, alignment: .leading)
+                Slider(
+                    value: Binding(
+                        get: { trimEnd },
+                        set: { newValue in
+                            trimEnd = max(min(newValue, duration), min(trimStart + 0.2, duration))
+                        }
+                    ),
+                    in: 0...duration
+                )
+                .tint(EditorTheme.amber)
+            }
+
+            HStack(spacing: 12) {
+                Button {
+                    trimStart = 0
+                    trimEnd = pickerManager.duration
+                } label: {
+                    dockAction("Reset Trim", systemImage: "arrow.counterclockwise")
+                }
             }
         }
         .padding(.horizontal, 16)
@@ -489,6 +694,32 @@ struct MainEditorView: View {
                     TextField("Overlay text", text: $draftText, axis: .vertical)
                         .lineLimit(2...4)
                     ColorPicker("Color", selection: $draftTextColor)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            ForEach(Array(EditorTheme.textPresets.enumerated()), id: \.offset) { _, color in
+                                Button {
+                                    draftTextColor = color
+                                } label: {
+                                    Circle()
+                                        .fill(color)
+                                        .frame(width: 28, height: 28)
+                                        .overlay {
+                                            Circle()
+                                                .strokeBorder(Color.primary.opacity(0.2), lineWidth: 1)
+                                        }
+                                        .overlay {
+                                            if draftTextColor == color {
+                                                Image(systemName: "checkmark")
+                                                    .font(.caption2.weight(.bold))
+                                                    .foregroundStyle(color == .white || color == .black ? (color == .white ? .black : .white) : .white)
+                                            }
+                                        }
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
                 }
                 Section("Style") {
                     Picker("Font", selection: $draftFontStyle) {
@@ -504,11 +735,13 @@ struct MainEditorView: View {
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
                     }
+                    Toggle("Outline", isOn: $draftShowOutline)
                 }
                 Section {
                     Text(draftText.isEmpty ? "Preview" : draftText)
                         .font(.system(size: min(draftFontSize, 36), weight: draftFontStyle.weight, design: draftFontStyle.design))
                         .foregroundStyle(draftTextColor)
+                        .shadow(color: draftShowOutline ? .black.opacity(0.85) : .clear, radius: draftShowOutline ? 1.5 : 0)
                         .frame(maxWidth: .infinity)
                         .padding()
                         .background(Color.black.opacity(0.85), in: RoundedRectangle(cornerRadius: 12))
@@ -602,6 +835,34 @@ struct MainEditorView: View {
         )
     }
 
+    private func labeledSlider(_ title: String, value: Binding<Double>, range: ClosedRange<Double>) -> some View {
+        HStack {
+            Text(title)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.white.opacity(0.7))
+                .frame(width: 72, alignment: .leading)
+            Slider(value: value, in: range)
+                .tint(EditorTheme.cyan)
+        }
+    }
+
+    private func toolRequiresVideo(_ tool: EditorTool) -> Bool {
+        switch tool {
+        case .filters, .adjust:
+            return false
+        case .text, .stickers, .trim:
+            return true
+        }
+    }
+
+    private func formatTime(_ seconds: Double) -> String {
+        let total = max(Int(seconds.rounded(.down)), 0)
+        let m = total / 60
+        let s = total % 60
+        let ms = Int((seconds - Double(total)) * 10)
+        return String(format: "%d:%02d.%d", m, s, ms)
+    }
+
     private func selectedOverlay() -> OverlayItem? {
         guard let selectedOverlayID else { return nil }
         return overlays.first { $0.id == selectedOverlayID }
@@ -611,6 +872,52 @@ struct MainEditorView: View {
         history.checkpoint(overlays)
         overlays.removeAll()
         selectedOverlayID = nil
+    }
+
+    private func performFullReset() {
+        selectedFilter = .none
+        overlays.removeAll()
+        selectedOverlayID = nil
+        adjustments = .default
+        aspectGuide = .free
+        trimStart = 0
+        trimEnd = pickerManager.duration
+        volume = 1
+        isLooping = true
+        isMuted = false
+        playbackRate = .normal
+        history.checkpoint(overlays)
+    }
+
+    private func toggleFlipHorizontal() {
+        guard let index = selectedOverlayIndex else { return }
+        history.checkpoint(overlays)
+        overlays[index].flipHorizontal.toggle()
+    }
+
+    private func toggleFlipVertical() {
+        guard let index = selectedOverlayIndex else { return }
+        history.checkpoint(overlays)
+        overlays[index].flipVertical.toggle()
+    }
+
+    private func toggleLockSelected() {
+        guard let index = selectedOverlayIndex else { return }
+        history.checkpoint(overlays)
+        overlays[index].isLocked.toggle()
+    }
+
+    private func toggleOutlineSelected() {
+        guard let index = selectedOverlayIndex else { return }
+        history.checkpoint(overlays)
+        overlays[index].showOutline.toggle()
+    }
+
+    private func addQuickEmoji(_ emoji: String) {
+        history.checkpoint(overlays)
+        let item = OverlayItem(type: .text(emoji), fontSize: 48)
+        overlays.append(item)
+        selectedOverlayID = item.id
     }
 
     private func duplicateSelected() {
@@ -642,6 +949,7 @@ struct MainEditorView: View {
         draftTextColor = item.textColor
         draftFontStyle = item.fontStyle
         draftFontSize = item.fontSize
+        draftShowOutline = item.showOutline
         showTextSheet = true
     }
 
@@ -655,12 +963,14 @@ struct MainEditorView: View {
             overlays[index].textColor = draftTextColor
             overlays[index].fontStyle = draftFontStyle
             overlays[index].fontSize = draftFontSize
+            overlays[index].showOutline = draftShowOutline
         } else {
             let item = OverlayItem(
                 type: .text(text),
                 textColor: draftTextColor,
                 fontSize: draftFontSize,
-                fontStyle: draftFontStyle
+                fontStyle: draftFontStyle,
+                showOutline: draftShowOutline
             )
             overlays.append(item)
             selectedOverlayID = item.id
@@ -726,6 +1036,9 @@ struct MainEditorView: View {
                 assetURL: url,
                 overlays: overlays,
                 filter: selectedFilter,
+                adjustments: adjustments,
+                trimStart: trimStart,
+                trimEnd: trimEnd > 0 ? trimEnd : nil,
                 creditManager: creditManager,
                 canvasSize: canvasSize,
                 progress: { value in

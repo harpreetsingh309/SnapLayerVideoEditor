@@ -2,11 +2,13 @@ import Foundation
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
+import AVFoundation
 
 @MainActor
 @Observable
 final class VideoPickerManager {
     var videoURL: URL?
+    var duration: Double = 0
     var isLoading = false
     var errorMessage: String?
 
@@ -22,6 +24,12 @@ final class VideoPickerManager {
                 return
             }
             videoURL = movie.url
+            let asset = AVURLAsset(url: movie.url)
+            if let loaded = try? await asset.load(.duration), loaded.seconds.isFinite {
+                duration = loaded.seconds
+            } else {
+                duration = 0
+            }
         } catch {
             errorMessage = error.localizedDescription
         }

@@ -11,6 +11,7 @@ enum ExportError: LocalizedError {
     case exportCancelled
     case saveFailed
     case invalidAsset
+    case invalidTrim
 
     var errorDescription: String? {
         switch self {
@@ -20,6 +21,7 @@ enum ExportError: LocalizedError {
         case .exportCancelled: return "Export was cancelled."
         case .saveFailed: return "Could not save the video to Photos."
         case .invalidAsset: return "Invalid video asset."
+        case .invalidTrim: return "Trim range is too short."
         }
     }
 }
@@ -29,6 +31,9 @@ enum ExportManager {
         assetURL: URL,
         overlays: [OverlayItem],
         filter: VideoFilter,
+        adjustments: ColorAdjustments = .default,
+        trimStart: Double = 0,
+        trimEnd: Double? = nil,
         creditManager: CreditManager,
         canvasSize: CGSize,
         progress: (@Sendable (Double) -> Void)? = nil
@@ -37,13 +42,32 @@ enum ExportManager {
             throw ExportError.noCreditsRemaining
         }
 
+        let asset = AVURLAsset(url: assetURL)
+        let fullDuration = try await asset.load(.duration).seconds
+        let end = min(trimEnd ?? fullDuration, fullDuration)
+        let start = max(0, min(trimStart, end - 0.2))
+        guard end - start >= 0.2 else { throw ExportError.invalidTrim }
+
+        let needsProcess = filter != .none || !adjustments.isIdentity
         let sourceURL: URL
-        if filter == .none {
-            sourceURL = assetURL
+        if needsProcess {
+            sourceURL = try await exportProcessedVideo(
+                assetURL: assetURL,
+                filter: filter,
+                adjustments: adjustments,
+                trimStart: start,
+                trimEnd: end,
+                progress: { value in progress?(value * 0.45) }
+            )
+        } else if abs(start) > 0.01 || abs(end - fullDuration) > 0.01 {
+            sourceURL = try await exportTrimmedCopy(
+                assetURL: assetURL,
+                trimStart: start,
+                trimEnd: end,
+                progress: { value in progress?(value * 0.45) }
+            )
         } else {
-            sourceURL = try await exportFilteredVideo(assetURL: assetURL, filter: filter, progress: { value in
-                progress?(value * 0.45)
-            })
+            sourceURL = assetURL
         }
 
         let burnedURL = try await burnOverlays(
@@ -51,8 +75,8 @@ enum ExportManager {
             overlays: overlays,
             canvasSize: canvasSize,
             progress: { value in
-                let base = filter == .none ? 0.0 : 0.45
-                let span = filter == .none ? 1.0 : 0.45
+                let base: Double = (needsProcess || abs(start) > 0.01 || abs(end - fullDuration) > 0.01) ? 0.45 : 0
+                let span = 1 - base
                 progress?(base + value * span)
             }
         )
@@ -62,11 +86,14 @@ enum ExportManager {
         return burnedURL
     }
 
-    // MARK: - Filter pass
+    // MARK: - Process / trim passes
 
-    private static func exportFilteredVideo(
+    private static func exportProcessedVideo(
         assetURL: URL,
         filter: VideoFilter,
+        adjustments: ColorAdjustments,
+        trimStart: Double,
+        trimEnd: Double,
         progress: (@Sendable (Double) -> Void)?
     ) async throws -> URL {
         let asset = AVURLAsset(url: assetURL)
@@ -76,7 +103,7 @@ enum ExportManager {
 
         let naturalSize = try await videoTrack.load(.naturalSize)
         let transform = try await videoTrack.load(.preferredTransform)
-        let renderSize = renderedSize(naturalSize: naturalSize, transform: transform)
+        _ = renderedSize(naturalSize: naturalSize, transform: transform)
 
         let composition = AVMutableComposition()
         guard let compositionVideoTrack = composition.addMutableTrack(
@@ -84,8 +111,8 @@ enum ExportManager {
             preferredTrackID: kCMPersistentTrackID_Invalid
         ) else { throw ExportError.invalidAsset }
 
-        let duration = try await asset.load(.duration)
-        try compositionVideoTrack.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: videoTrack, at: .zero)
+        let timeRange = trimRange(start: trimStart, end: trimEnd)
+        try compositionVideoTrack.insertTimeRange(timeRange, of: videoTrack, at: .zero)
         compositionVideoTrack.preferredTransform = transform
 
         if let audioTrack = try await asset.loadTracks(withMediaType: .audio).first,
@@ -93,29 +120,53 @@ enum ExportManager {
             withMediaType: .audio,
             preferredTrackID: kCMPersistentTrackID_Invalid
            ) {
-            try compositionAudioTrack.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: audioTrack, at: .zero)
+            try? compositionAudioTrack.insertTimeRange(timeRange, of: audioTrack, at: .zero)
         }
 
         let videoComposition = AVVideoComposition(asset: composition) { request in
             let source = request.sourceImage.clampedToExtent()
-            let filtered = FilterManager.applyFilter(filter, to: source).cropped(to: request.sourceImage.extent)
+            let filtered = FilterManager.process(filter: filter, adjustments: adjustments, image: source)
+                .cropped(to: request.sourceImage.extent)
             request.finish(with: filtered, context: nil)
         }
 
-        let outputURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("SnapLayer_filtered_\(UUID().uuidString).mp4")
-        try? FileManager.default.removeItem(at: outputURL)
+        return try await exportSession(
+            asset: composition,
+            videoComposition: videoComposition,
+            progress: progress
+        )
+    }
 
-        guard let exportSession = AVAssetExportSession(asset: composition, presetName: AVAssetExportPreset1920x1080) else {
-            throw ExportError.exportSessionFailed
+    private static func exportTrimmedCopy(
+        assetURL: URL,
+        trimStart: Double,
+        trimEnd: Double,
+        progress: (@Sendable (Double) -> Void)?
+    ) async throws -> URL {
+        let asset = AVURLAsset(url: assetURL)
+        guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
+            throw ExportError.missingVideoTrack
         }
-        exportSession.outputURL = outputURL
-        exportSession.outputFileType = .mp4
-        exportSession.videoComposition = videoComposition
-        _ = renderSize
 
-        try await runExport(exportSession, progress: progress)
-        return outputURL
+        let composition = AVMutableComposition()
+        guard let compositionVideoTrack = composition.addMutableTrack(
+            withMediaType: .video,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+        ) else { throw ExportError.invalidAsset }
+
+        let timeRange = trimRange(start: trimStart, end: trimEnd)
+        try compositionVideoTrack.insertTimeRange(timeRange, of: videoTrack, at: .zero)
+        compositionVideoTrack.preferredTransform = try await videoTrack.load(.preferredTransform)
+
+        if let audioTrack = try await asset.loadTracks(withMediaType: .audio).first,
+           let compositionAudioTrack = composition.addMutableTrack(
+            withMediaType: .audio,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+           ) {
+            try? compositionAudioTrack.insertTimeRange(timeRange, of: audioTrack, at: .zero)
+        }
+
+        return try await exportSession(asset: composition, videoComposition: nil, progress: progress)
     }
 
     // MARK: - Overlay burn-in
@@ -181,8 +232,7 @@ enum ExportManager {
             : renderSize
 
         for item in overlays {
-            let layer = makeOverlayLayer(item: item, renderSize: renderSize, canvasSize: safeCanvas)
-            overlayContainer.addSublayer(layer)
+            overlayContainer.addSublayer(makeOverlayLayer(item: item, renderSize: renderSize, canvasSize: safeCanvas))
         }
 
         videoComposition.animationTool = AVVideoCompositionCoreAnimationTool(
@@ -190,19 +240,7 @@ enum ExportManager {
             in: parentLayer
         )
 
-        let outputURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent("SnapLayer_export_\(UUID().uuidString).mp4")
-        try? FileManager.default.removeItem(at: outputURL)
-
-        guard let exportSession = AVAssetExportSession(asset: composition, presetName: AVAssetExportPreset1920x1080) else {
-            throw ExportError.exportSessionFailed
-        }
-        exportSession.outputURL = outputURL
-        exportSession.outputFileType = .mp4
-        exportSession.videoComposition = videoComposition
-
-        try await runExport(exportSession, progress: progress)
-        return outputURL
+        return try await exportSession(asset: composition, videoComposition: videoComposition, progress: progress)
     }
 
     private static func makeOverlayLayer(item: OverlayItem, renderSize: CGSize, canvasSize: CGSize) -> CALayer {
@@ -210,20 +248,18 @@ enum ExportManager {
         let scaleY = renderSize.height / canvasSize.height
         let avgScale = (scaleX + scaleY) / 2
 
-        // Positions are stored as normalized 0...1 relative to canvas
         let center = CGPoint(
             x: item.position.x * renderSize.width,
             y: item.position.y * renderSize.height
         )
 
+        let flipX: CGFloat = item.flipHorizontal ? -1 : 1
+        let flipY: CGFloat = item.flipVertical ? -1 : 1
+
         switch item.type {
         case .text(let string):
             let font = item.fontStyle.uiFont(size: item.fontSize * avgScale)
             let textLayer = CATextLayer()
-            textLayer.string = string
-            textLayer.font = font
-            textLayer.fontSize = font.pointSize
-            textLayer.foregroundColor = UIColor(item.textColor).withAlphaComponent(item.opacity).cgColor
             textLayer.alignmentMode = .center
             textLayer.contentsScale = UIScreen.main.scale
             textLayer.opacity = Float(item.opacity)
@@ -231,8 +267,23 @@ enum ExportManager {
             textLayer.shadowRadius = 4
             textLayer.shadowOffset = CGSize(width: 0, height: 2)
 
-            let attrs: [NSAttributedString.Key: Any] = [.font: font]
-            let textSize = (string as NSString).size(withAttributes: attrs)
+            if item.showOutline {
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: font,
+                    .foregroundColor: UIColor(item.textColor),
+                    .strokeColor: UIColor.black,
+                    .strokeWidth: -3.0
+                ]
+                textLayer.string = NSAttributedString(string: string, attributes: attrs)
+            } else {
+                textLayer.string = string
+                textLayer.font = font
+                textLayer.fontSize = font.pointSize
+                textLayer.foregroundColor = UIColor(item.textColor).cgColor
+            }
+
+            let measureAttrs: [NSAttributedString.Key: Any] = [.font: font]
+            let textSize = (string as NSString).size(withAttributes: measureAttrs)
             let padding: CGFloat = 12
             textLayer.bounds = CGRect(
                 x: 0,
@@ -243,7 +294,7 @@ enum ExportManager {
             textLayer.position = center
             textLayer.setAffineTransform(
                 CGAffineTransform(rotationAngle: CGFloat(item.rotation.radians))
-                    .scaledBy(x: item.scale, y: item.scale)
+                    .scaledBy(x: item.scale * flipX, y: item.scale * flipY)
             )
             return textLayer
 
@@ -257,13 +308,38 @@ enum ExportManager {
             layer.position = center
             layer.setAffineTransform(
                 CGAffineTransform(rotationAngle: CGFloat(item.rotation.radians))
-                    .scaledBy(x: item.scale, y: item.scale)
+                    .scaledBy(x: item.scale * flipX, y: item.scale * flipY)
             )
             return layer
         }
     }
 
     // MARK: - Helpers
+
+    private static func trimRange(start: Double, end: Double) -> CMTimeRange {
+        let startTime = CMTime(seconds: start, preferredTimescale: 600)
+        let duration = CMTime(seconds: end - start, preferredTimescale: 600)
+        return CMTimeRange(start: startTime, duration: duration)
+    }
+
+    private static func exportSession(
+        asset: AVAsset,
+        videoComposition: AVVideoComposition?,
+        progress: (@Sendable (Double) -> Void)?
+    ) async throws -> URL {
+        let outputURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("SnapLayer_export_\(UUID().uuidString).mp4")
+        try? FileManager.default.removeItem(at: outputURL)
+
+        guard let exportSession = AVAssetExportSession(asset: asset, presetName: AVAssetExportPreset1920x1080) else {
+            throw ExportError.exportSessionFailed
+        }
+        exportSession.outputURL = outputURL
+        exportSession.outputFileType = .mp4
+        exportSession.videoComposition = videoComposition
+        try await runExport(exportSession, progress: progress)
+        return outputURL
+    }
 
     private static func renderedSize(naturalSize: CGSize, transform: CGAffineTransform) -> CGSize {
         let rect = CGRect(origin: .zero, size: naturalSize).applying(transform)

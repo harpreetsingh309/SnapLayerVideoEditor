@@ -43,7 +43,7 @@ enum VideoFilter: String, CaseIterable, Identifiable {
         case .vivid: return EditorTheme.coral
         case .cool: return .blue
         case .mono: return .secondary
-        case .fade: return .purple
+        case .fade: return Color(red: 0.55, green: 0.45, blue: 0.7)
         case .dramatic: return .red
         }
     }
@@ -103,15 +103,37 @@ enum FilterManager {
         }
     }
 
-    static func applyFilter(_ filter: VideoFilter, to playerItem: AVPlayerItem) {
-        guard filter != .none else {
+    static func process(
+        filter: VideoFilter,
+        adjustments: ColorAdjustments,
+        image: CIImage
+    ) -> CIImage {
+        var output = applyFilter(filter, to: image)
+        guard !adjustments.isIdentity else { return output }
+
+        let controls = CIFilter.colorControls()
+        controls.inputImage = output
+        controls.brightness = Float(adjustments.brightness)
+        controls.contrast = Float(adjustments.contrast)
+        controls.saturation = Float(adjustments.saturation)
+        output = controls.outputImage ?? output
+        return output
+    }
+
+    static func applyLook(
+        filter: VideoFilter,
+        adjustments: ColorAdjustments,
+        to playerItem: AVPlayerItem
+    ) {
+        guard filter != .none || !adjustments.isIdentity else {
             playerItem.videoComposition = nil
             return
         }
 
         let composition = AVVideoComposition(asset: playerItem.asset) { request in
             let source = request.sourceImage.clampedToExtent()
-            let filtered = applyFilter(filter, to: source).cropped(to: request.sourceImage.extent)
+            let filtered = process(filter: filter, adjustments: adjustments, image: source)
+                .cropped(to: request.sourceImage.extent)
             request.finish(with: filtered, context: nil)
         }
         playerItem.videoComposition = composition

@@ -7,6 +7,15 @@ enum EditorTheme {
     static let ink = Color(red: 0.04, green: 0.06, blue: 0.1)
     static let panel = Color(red: 0.09, green: 0.12, blue: 0.18).opacity(0.92)
 
+    static let textPresets: [Color] = [
+        .white, .black, cyan, amber, coral,
+        Color(red: 0.4, green: 0.95, blue: 0.55),
+        Color(red: 0.55, green: 0.7, blue: 1.0),
+        Color(red: 1.0, green: 0.55, blue: 0.75)
+    ]
+
+    static let quickEmojis = ["🔥", "✨", "❤️", "😂", "🎉", "👍", "⭐️", "💯", "😎", "🙌", "💥", "🎵"]
+
     static var canvasBackground: some View {
         ZStack {
             LinearGradient(
@@ -34,6 +43,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
     case text
     case stickers
     case adjust
+    case trim
 
     var id: String { rawValue }
 
@@ -43,6 +53,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
         case .text: return "Text"
         case .stickers: return "Stickers"
         case .adjust: return "Adjust"
+        case .trim: return "Trim"
         }
     }
 
@@ -52,6 +63,7 @@ enum EditorTool: String, CaseIterable, Identifiable {
         case .text: return "textformat"
         case .stickers: return "face.smiling"
         case .adjust: return "slider.horizontal.3"
+        case .trim: return "timeline.selection"
         }
     }
 }

@@ -4,6 +4,7 @@ struct OverlayCanvasView: View {
     @Binding var overlays: [OverlayItem]
     @Binding var selectedOverlayID: UUID?
     var showGrid: Bool = false
+    var aspectGuide: AspectGuide = .free
     var onChanged: (() -> Void)?
 
     var body: some View {
@@ -13,6 +14,9 @@ struct OverlayCanvasView: View {
                     AlignmentGrid()
                         .allowsHitTesting(false)
                 }
+
+                AspectGuideOverlay(guide: aspectGuide, size: geo.size)
+                    .allowsHitTesting(false)
 
                 Color.clear
                     .contentShape(Rectangle())
@@ -41,31 +45,69 @@ struct OverlayCanvasView: View {
     }
 }
 
+private struct AspectGuideOverlay: View {
+    let guide: AspectGuide
+    let size: CGSize
+
+    var body: some View {
+        GeometryReader { _ in
+            if let ratio = guide.ratio {
+                let frame = fittedRect(ratio: ratio, in: size)
+                ZStack {
+                    Color.black.opacity(0.45)
+                        .mask(
+                            Rectangle()
+                                .overlay {
+                                    Rectangle()
+                                        .frame(width: frame.width, height: frame.height)
+                                        .position(x: frame.midX, y: frame.midY)
+                                        .blendMode(.destinationOut)
+                                }
+                                .compositingGroup()
+                        )
+                    Rectangle()
+                        .stroke(EditorTheme.cyan.opacity(0.7), style: StrokeStyle(lineWidth: 1.2, dash: [6, 4]))
+                        .frame(width: frame.width, height: frame.height)
+                        .position(x: frame.midX, y: frame.midY)
+                }
+            }
+        }
+    }
+
+    private func fittedRect(ratio: CGFloat, in size: CGSize) -> CGRect {
+        let canvasRatio = size.width / max(size.height, 1)
+        if canvasRatio > ratio {
+            let height = size.height
+            let width = height * ratio
+            return CGRect(x: (size.width - width) / 2, y: 0, width: width, height: height)
+        } else {
+            let width = size.width
+            let height = width / ratio
+            return CGRect(x: 0, y: (size.height - height) / 2, width: width, height: height)
+        }
+    }
+}
+
 private struct AlignmentGrid: View {
     var body: some View {
         Canvas { context, size in
             var path = Path()
-            let cols = 3
-            let rows = 3
-            for i in 1..<cols {
-                let x = size.width * CGFloat(i) / CGFloat(cols)
+            for i in 1..<3 {
+                let x = size.width * CGFloat(i) / 3
                 path.move(to: CGPoint(x: x, y: 0))
                 path.addLine(to: CGPoint(x: x, y: size.height))
-            }
-            for i in 1..<rows {
-                let y = size.height * CGFloat(i) / CGFloat(rows)
+                let y = size.height * CGFloat(i) / 3
                 path.move(to: CGPoint(x: 0, y: y))
                 path.addLine(to: CGPoint(x: size.width, y: y))
             }
             context.stroke(path, with: .color(.white.opacity(0.18)), lineWidth: 1)
 
             let center = CGPoint(x: size.width / 2, y: size.height / 2)
-            let cross = Path { p in
-                p.move(to: CGPoint(x: center.x - 12, y: center.y))
-                p.addLine(to: CGPoint(x: center.x + 12, y: center.y))
-                p.move(to: CGPoint(x: center.x, y: center.y - 12))
-                p.addLine(to: CGPoint(x: center.x, y: center.y + 12))
-            }
+            var cross = Path()
+            cross.move(to: CGPoint(x: center.x - 12, y: center.y))
+            cross.addLine(to: CGPoint(x: center.x + 12, y: center.y))
+            cross.move(to: CGPoint(x: center.x, y: center.y - 12))
+            cross.addLine(to: CGPoint(x: center.x, y: center.y + 12))
             context.stroke(cross, with: .color(EditorTheme.cyan.opacity(0.7)), lineWidth: 1.5)
         }
     }
@@ -88,6 +130,7 @@ private struct OverlayItemView: View {
         content
             .padding(10)
             .opacity(item.opacity)
+            .scaleEffect(x: item.flipHorizontal ? -1 : 1, y: item.flipVertical ? -1 : 1)
             .background {
                 if isSelected {
                     RoundedRectangle(cornerRadius: 10)
@@ -97,12 +140,15 @@ private struct OverlayItemView: View {
             .overlay {
                 if isSelected {
                     RoundedRectangle(cornerRadius: 10)
-                        .stroke(EditorTheme.cyan, style: StrokeStyle(lineWidth: 1.8, dash: [7, 4]))
-                        .shadow(color: EditorTheme.cyan.opacity(0.45), radius: 6)
+                        .stroke(
+                            item.isLocked ? EditorTheme.amber : EditorTheme.cyan,
+                            style: StrokeStyle(lineWidth: 1.8, dash: [7, 4])
+                        )
+                        .shadow(color: (item.isLocked ? EditorTheme.amber : EditorTheme.cyan).opacity(0.45), radius: 6)
                 }
             }
             .overlay(alignment: .topTrailing) {
-                if isSelected {
+                if isSelected && !item.isLocked {
                     Button(action: onDelete) {
                         Image(systemName: "xmark.circle.fill")
                             .font(.title3)
@@ -113,15 +159,25 @@ private struct OverlayItemView: View {
                     .offset(x: 12, y: -12)
                 }
             }
+            .overlay(alignment: .topLeading) {
+                if isSelected && item.isLocked {
+                    Image(systemName: "lock.fill")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(EditorTheme.amber)
+                        .padding(5)
+                        .background(.black.opacity(0.55), in: Circle())
+                        .offset(x: -10, y: -10)
+                }
+            }
             .scaleEffect(item.scale)
             .rotationEffect(item.rotation)
             .position(
                 x: item.position.x * canvasSize.width,
                 y: item.position.y * canvasSize.height
             )
-            .gesture(dragGesture)
-            .simultaneousGesture(magnificationGesture)
-            .simultaneousGesture(rotationGesture)
+            .gesture(item.isLocked ? nil : dragGesture)
+            .simultaneousGesture(item.isLocked ? nil : magnificationGesture)
+            .simultaneousGesture(item.isLocked ? nil : rotationGesture)
             .onTapGesture(perform: onSelect)
     }
 
@@ -133,6 +189,17 @@ private struct OverlayItemView: View {
                 .font(.system(size: item.fontSize, weight: item.fontStyle.weight, design: item.fontStyle.design))
                 .foregroundStyle(item.textColor)
                 .shadow(color: .black.opacity(0.7), radius: 3, x: 0, y: 1)
+                .overlay {
+                    if item.showOutline {
+                        Text(string)
+                            .font(.system(size: item.fontSize, weight: item.fontStyle.weight, design: item.fontStyle.design))
+                            .foregroundStyle(.clear)
+                            .shadow(color: .black, radius: 0, x: 1, y: 0)
+                            .shadow(color: .black, radius: 0, x: -1, y: 0)
+                            .shadow(color: .black, radius: 0, x: 0, y: 1)
+                            .shadow(color: .black, radius: 0, x: 0, y: -1)
+                    }
+                }
         case .sticker(let image):
             Image(uiImage: image)
                 .resizable()
@@ -153,7 +220,6 @@ private struct OverlayItemView: View {
                 let dy = value.translation.height / max(canvasSize.height, 1)
                 var x = start.x + dx
                 var y = start.y + dy
-                // Soft snap to center
                 if abs(x - 0.5) < 0.03 { x = 0.5 }
                 if abs(y - 0.5) < 0.03 { y = 0.5 }
                 item.position = CGPoint(
@@ -196,6 +262,12 @@ private struct OverlayItemView: View {
             }
             .onEnded { _ in
                 gestureBegan = false
+                // Snap to 15°
+                let degrees = item.rotation.degrees
+                let snapped = (degrees / 15.0).rounded() * 15.0
+                if abs(degrees - snapped) < 6 {
+                    item.rotation = .degrees(snapped)
+                }
                 baseRotation = item.rotation
                 onChanged()
             }

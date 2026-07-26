@@ -79,6 +79,10 @@ struct OverlayItem: Identifiable, Equatable {
     var fontSize: CGFloat
     var opacity: Double
     var fontStyle: OverlayFontStyle
+    var flipHorizontal: Bool
+    var flipVertical: Bool
+    var isLocked: Bool
+    var showOutline: Bool
 
     init(
         id: UUID = UUID(),
@@ -89,7 +93,11 @@ struct OverlayItem: Identifiable, Equatable {
         textColor: Color = .white,
         fontSize: CGFloat = 28,
         opacity: Double = 1.0,
-        fontStyle: OverlayFontStyle = .rounded
+        fontStyle: OverlayFontStyle = .rounded,
+        flipHorizontal: Bool = false,
+        flipVertical: Bool = false,
+        isLocked: Bool = false,
+        showOutline: Bool = false
     ) {
         self.id = id
         self.type = type
@@ -100,6 +108,10 @@ struct OverlayItem: Identifiable, Equatable {
         self.fontSize = fontSize
         self.opacity = opacity
         self.fontStyle = fontStyle
+        self.flipHorizontal = flipHorizontal
+        self.flipVertical = flipVertical
+        self.isLocked = isLocked
+        self.showOutline = showOutline
     }
 
     func duplicated() -> OverlayItem {
@@ -111,7 +123,11 @@ struct OverlayItem: Identifiable, Equatable {
             textColor: textColor,
             fontSize: fontSize,
             opacity: opacity,
-            fontStyle: fontStyle
+            fontStyle: fontStyle,
+            flipHorizontal: flipHorizontal,
+            flipVertical: flipVertical,
+            isLocked: false,
+            showOutline: showOutline
         )
     }
 
@@ -125,6 +141,50 @@ struct OverlayItem: Identifiable, Equatable {
             && lhs.fontSize == rhs.fontSize
             && lhs.opacity == rhs.opacity
             && lhs.fontStyle == rhs.fontStyle
+            && lhs.flipHorizontal == rhs.flipHorizontal
+            && lhs.flipVertical == rhs.flipVertical
+            && lhs.isLocked == rhs.isLocked
+            && lhs.showOutline == rhs.showOutline
+    }
+}
+
+struct ColorAdjustments: Equatable {
+    var brightness: Double = 0
+    var contrast: Double = 1
+    var saturation: Double = 1
+
+    var isIdentity: Bool {
+        abs(brightness) < 0.001 && abs(contrast - 1) < 0.001 && abs(saturation - 1) < 0.001
+    }
+
+    static let `default` = ColorAdjustments()
+}
+
+enum AspectGuide: String, CaseIterable, Identifiable {
+    case free
+    case vertical
+    case square
+    case widescreen
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .free: return "Free"
+        case .vertical: return "9:16"
+        case .square: return "1:1"
+        case .widescreen: return "16:9"
+        }
+    }
+
+    /// Width / height. nil = no guide.
+    var ratio: CGFloat? {
+        switch self {
+        case .free: return nil
+        case .vertical: return 9.0 / 16.0
+        case .square: return 1
+        case .widescreen: return 16.0 / 9.0
+        }
     }
 }
 
