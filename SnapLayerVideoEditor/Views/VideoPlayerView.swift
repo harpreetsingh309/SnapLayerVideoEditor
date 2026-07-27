@@ -8,6 +8,7 @@ struct VideoPlayerView: View {
     var trimStart: Double = 0
     var trimEnd: Double = 0
     var mirrorVideo: Bool = false
+    var videoRotation: VideoRotation = .deg0
     var showOriginal: Bool = false
     var onTimeUpdate: ((Double) -> Void)? = nil
     @Binding var isMuted: Bool
@@ -43,6 +44,7 @@ struct VideoPlayerView: View {
             if let player {
                 VideoPlayerContainer(player: player)
                     .scaleEffect(x: mirrorVideo ? -1 : 1, y: 1)
+                    .rotationEffect(.degrees(Double(videoRotation.rawValue)))
                     .onAppear { applyLook(); applyAudio() }
                     .onChange(of: selectedFilter) { _, _ in applyLook() }
                     .onChange(of: adjustments) { _, _ in applyLook() }

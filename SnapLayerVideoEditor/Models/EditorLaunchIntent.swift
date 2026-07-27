@@ -28,7 +28,7 @@ enum EditorLaunchIntent: String, CaseIterable, Identifiable, Hashable {
         case .textStickers: return "Templates, text, and stickers"
         case .draw: return "Sketch over your clip"
         case .trim: return "Cut the start and end"
-        case .adjust: return "Color, speed, and audio"
+        case .adjust: return "Color, crop, speed, rotate"
         }
     }
 

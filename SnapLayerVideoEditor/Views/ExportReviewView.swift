@@ -8,6 +8,9 @@ struct ExportReviewView: View {
     let trimStart: Double
     let trimEnd: Double
     let mirrorVideo: Bool
+    let videoRotation: VideoRotation
+    let aspectGuide: AspectGuide
+    let fade: ExportFade
     let playbackRate: PlaybackRate
     let isMuted: Bool
     let volume: Float
@@ -107,6 +110,9 @@ struct ExportReviewView: View {
             summaryRow("Trim", String(format: "%.1fs", trimLength))
             summaryRow("Speed", playbackRate.label)
             summaryRow("Audio", isMuted ? "Muted" : String(format: "%.0f%%", volume * 100))
+            summaryRow("Aspect", aspectGuide.title)
+            summaryRow("Rotate", videoRotation.label)
+            summaryRow("Fade", fade.title)
             summaryRow("Mirror", mirrorVideo ? "On" : "Off")
             summaryRow(
                 "Adjust",
@@ -243,6 +249,9 @@ struct ExportReviewView: View {
                 trimStart: trimStart,
                 trimEnd: trimEnd > 0 ? trimEnd : nil,
                 mirrorVideo: mirrorVideo,
+                videoRotation: videoRotation,
+                aspectGuide: aspectGuide,
+                fade: fade,
                 playbackRate: playbackRate.rawValue,
                 isMuted: isMuted,
                 volume: volume,

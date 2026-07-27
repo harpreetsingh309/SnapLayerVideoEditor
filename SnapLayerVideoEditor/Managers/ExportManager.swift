@@ -35,6 +35,9 @@ enum ExportManager {
         trimStart: Double = 0,
         trimEnd: Double? = nil,
         mirrorVideo: Bool = false,
+        videoRotation: VideoRotation = .deg0,
+        aspectGuide: AspectGuide = .free,
+        fade: ExportFade = .none,
         playbackRate: Double = 1.0,
         isMuted: Bool = false,
         volume: Float = 1.0,
@@ -82,6 +85,9 @@ enum ExportManager {
             overlays: overlays,
             canvasSize: canvasSize,
             mirrorVideo: mirrorVideo,
+            videoRotation: videoRotation,
+            aspectGuide: aspectGuide,
+            fade: fade,
             playbackRate: playbackRate,
             isMuted: isMuted,
             volume: volume,
@@ -191,6 +197,9 @@ enum ExportManager {
         overlays: [OverlayItem],
         canvasSize: CGSize,
         mirrorVideo: Bool,
+        videoRotation: VideoRotation,
+        aspectGuide: AspectGuide,
+        fade: ExportFade,
         playbackRate: Double,
         isMuted: Bool,
         volume: Float,
@@ -203,8 +212,8 @@ enum ExportManager {
         }
 
         let naturalSize = try await videoTrack.load(.naturalSize)
-        let transform = try await videoTrack.load(.preferredTransform)
-        let renderSize = renderedSize(naturalSize: naturalSize, transform: transform)
+        let preferredTransform = try await videoTrack.load(.preferredTransform)
+        let uprightSize = renderedSize(naturalSize: naturalSize, transform: preferredTransform)
         let sourceDuration = try await asset.load(.duration)
 
         let composition = AVMutableComposition()
@@ -237,6 +246,16 @@ enum ExportManager {
         }
 
         let outputDuration = composition.duration
+        let oriented = orientedTransform(
+            preferred: preferredTransform,
+            uprightSize: uprightSize,
+            mirror: mirrorVideo,
+            rotation: videoRotation
+        )
+        let crop = cropRect(for: aspectGuide, in: oriented.size)
+        let finalTransform = oriented.transform
+            .concatenating(CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
+        let renderSize = crop.size
 
         let videoComposition = AVMutableVideoComposition()
         videoComposition.renderSize = renderSize
@@ -246,13 +265,7 @@ enum ExportManager {
         instruction.timeRange = CMTimeRange(start: .zero, duration: outputDuration)
 
         let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: compositionVideoTrack)
-        var outputTransform = transform
-        if mirrorVideo {
-            outputTransform = transform
-                .concatenating(CGAffineTransform(scaleX: -1, y: 1))
-                .concatenating(CGAffineTransform(translationX: renderSize.width, y: 0))
-        }
-        layerInstruction.setTransform(outputTransform, at: .zero)
+        layerInstruction.setTransform(finalTransform, at: .zero)
         instruction.layerInstructions = [layerInstruction]
         videoComposition.instructions = [instruction]
 
@@ -270,10 +283,23 @@ enum ExportManager {
 
         let safeCanvas = canvasSize.width > 0 && canvasSize.height > 0
             ? canvasSize
-            : renderSize
+            : oriented.size
 
         for item in overlays {
-            overlayContainer.addSublayer(makeOverlayLayer(item: item, renderSize: renderSize, canvasSize: safeCanvas))
+            overlayContainer.addSublayer(
+                makeOverlayLayer(
+                    item: item,
+                    layoutSize: oriented.size,
+                    cropOrigin: crop.origin,
+                    canvasSize: safeCanvas
+                )
+            )
+        }
+
+        if fade.duration > 0 {
+            parentLayer.addSublayer(
+                makeFadeLayer(size: renderSize, duration: outputDuration.seconds, fade: fade.duration)
+            )
         }
 
         videoComposition.animationTool = AVVideoCompositionCoreAnimationTool(
@@ -296,6 +322,91 @@ enum ExportManager {
         )
     }
 
+    private static func orientedTransform(
+        preferred: CGAffineTransform,
+        uprightSize: CGSize,
+        mirror: Bool,
+        rotation: VideoRotation
+    ) -> (transform: CGAffineTransform, size: CGSize) {
+        var transform = preferred
+        var size = uprightSize
+
+        if mirror {
+            transform = transform
+                .concatenating(CGAffineTransform(scaleX: -1, y: 1))
+                .concatenating(CGAffineTransform(translationX: size.width, y: 0))
+        }
+
+        switch rotation {
+        case .deg0:
+            break
+        case .deg90:
+            transform = transform
+                .concatenating(CGAffineTransform(rotationAngle: .pi / 2))
+                .concatenating(CGAffineTransform(translationX: size.height, y: 0))
+            size = CGSize(width: size.height, height: size.width)
+        case .deg180:
+            transform = transform
+                .concatenating(CGAffineTransform(scaleX: -1, y: -1))
+                .concatenating(CGAffineTransform(translationX: size.width, y: size.height))
+        case .deg270:
+            transform = transform
+                .concatenating(CGAffineTransform(rotationAngle: -.pi / 2))
+                .concatenating(CGAffineTransform(translationX: 0, y: size.width))
+            size = CGSize(width: size.height, height: size.width)
+        }
+
+        return (transform, size)
+    }
+
+    private static func cropRect(for guide: AspectGuide, in size: CGSize) -> CGRect {
+        guard let ratio = guide.ratio else {
+            return CGRect(origin: .zero, size: size)
+        }
+        return fittedRect(ratio: ratio, in: size)
+    }
+
+    private static func fittedRect(ratio: CGFloat, in size: CGSize) -> CGRect {
+        let canvasRatio = size.width / max(size.height, 1)
+        if canvasRatio > ratio {
+            let height = size.height
+            let width = height * ratio
+            return CGRect(x: (size.width - width) / 2, y: 0, width: width, height: height)
+        } else {
+            let width = size.width
+            let height = width / ratio
+            return CGRect(x: 0, y: (size.height - height) / 2, width: width, height: height)
+        }
+    }
+
+    private static func makeFadeLayer(size: CGSize, duration: Double, fade: Double) -> CALayer {
+        let layer = CALayer()
+        layer.backgroundColor = UIColor.black.cgColor
+        layer.frame = CGRect(origin: .zero, size: size)
+        layer.opacity = 0
+
+        let safeFade = min(fade, max(duration / 2 - 0.05, 0.05))
+        let fadeIn = CABasicAnimation(keyPath: "opacity")
+        fadeIn.fromValue = 1
+        fadeIn.toValue = 0
+        fadeIn.beginTime = AVCoreAnimationBeginTimeAtZero
+        fadeIn.duration = safeFade
+        fadeIn.fillMode = .forwards
+        fadeIn.isRemovedOnCompletion = false
+
+        let fadeOut = CABasicAnimation(keyPath: "opacity")
+        fadeOut.fromValue = 0
+        fadeOut.toValue = 1
+        fadeOut.beginTime = AVCoreAnimationBeginTimeAtZero + max(duration - safeFade, 0)
+        fadeOut.duration = safeFade
+        fadeOut.fillMode = .forwards
+        fadeOut.isRemovedOnCompletion = false
+
+        layer.add(fadeIn, forKey: "fadeIn")
+        layer.add(fadeOut, forKey: "fadeOut")
+        return layer
+    }
+
     private static func makeAudioMix(
         track: AVMutableCompositionTrack?,
         isMuted: Bool,
@@ -310,14 +421,19 @@ enum ExportManager {
         return mix
     }
 
-    private static func makeOverlayLayer(item: OverlayItem, renderSize: CGSize, canvasSize: CGSize) -> CALayer {
-        let scaleX = renderSize.width / canvasSize.width
-        let scaleY = renderSize.height / canvasSize.height
+    private static func makeOverlayLayer(
+        item: OverlayItem,
+        layoutSize: CGSize,
+        cropOrigin: CGPoint,
+        canvasSize: CGSize
+    ) -> CALayer {
+        let scaleX = layoutSize.width / max(canvasSize.width, 1)
+        let scaleY = layoutSize.height / max(canvasSize.height, 1)
         let avgScale = (scaleX + scaleY) / 2
 
         let center = CGPoint(
-            x: item.position.x * renderSize.width,
-            y: item.position.y * renderSize.height
+            x: item.position.x * layoutSize.width - cropOrigin.x,
+            y: item.position.y * layoutSize.height - cropOrigin.y
         )
 
         let flipX: CGFloat = item.flipHorizontal ? -1 : 1

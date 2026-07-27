@@ -38,10 +38,13 @@ struct MainEditorView: View {
     @State private var confirmReset = false
 
     @State private var mirrorVideo = false
+    @State private var videoRotation: VideoRotation = .deg0
+    @State private var exportFade: ExportFade = .none
     @State private var exportQuality: ExportQuality = .high
     @State private var showOriginal = false
     @State private var clipboardOverlay: OverlayItem?
     @State private var showDrawingSheet = false
+    @State private var drawingBackground: UIImage?
     @State private var draftHasBackground = false
     @State private var playbackTime: Double = 0
 
@@ -109,14 +112,19 @@ struct MainEditorView: View {
         .sheet(isPresented: $showStickerSymbols) { symbolStickerSheet }
         .sheet(isPresented: $showDrawingSheet) {
             DrawingCanvasView(
+                backgroundImage: drawingBackground,
                 onComplete: { image in
                     history.checkpoint(overlays)
-                    let item = OverlayItem(type: .sticker(image))
+                    let item = OverlayItem(type: .sticker(image), scale: drawingBackground == nil ? 1 : 1.35)
                     overlays.append(item)
                     selectedOverlayID = item.id
                     showDrawingSheet = false
+                    drawingBackground = nil
                 },
-                onCancel: { showDrawingSheet = false }
+                onCancel: {
+                    showDrawingSheet = false
+                    drawingBackground = nil
+                }
             )
         }
         .sheet(isPresented: $showPaywall) {
@@ -132,6 +140,9 @@ struct MainEditorView: View {
                     trimStart: trimStart,
                     trimEnd: trimEnd > 0 ? trimEnd : pickerManager.duration,
                     mirrorVideo: mirrorVideo,
+                    videoRotation: videoRotation,
+                    aspectGuide: aspectGuide,
+                    fade: exportFade,
                     playbackRate: playbackRate,
                     isMuted: isMuted,
                     volume: volume,
@@ -293,6 +304,7 @@ struct MainEditorView: View {
                         trimStart: trimStart,
                         trimEnd: trimEnd > 0 ? trimEnd : pickerManager.duration,
                         mirrorVideo: mirrorVideo,
+                        videoRotation: videoRotation,
                         showOriginal: showOriginal,
                         onTimeUpdate: { playbackTime = $0 },
                         isMuted: $isMuted,
@@ -705,10 +717,18 @@ struct MainEditorView: View {
     private var drawToolPanel: some View {
         HStack(spacing: 12) {
             Button {
+                drawingBackground = nil
                 showDrawingSheet = true
             } label: {
-                dockAction("Open Canvas", systemImage: "pencil.tip.crop.circle", emphasized: true)
+                dockAction("Blank", systemImage: "pencil.tip.crop.circle", emphasized: true)
             }
+            Button {
+                Task { await openDrawOnFrame() }
+            } label: {
+                dockAction("On Frame", systemImage: "paintbrush.pointed.fill")
+            }
+            .disabled(pickerManager.videoURL == nil)
+            .opacity(pickerManager.videoURL == nil ? 0.4 : 1)
             Button {
                 Task { await captureFrameAsSticker() }
             } label: {
@@ -744,6 +764,33 @@ struct MainEditorView: View {
                         get: { Double(volume) },
                         set: { volume = Float($0) }
                     ), range: 0...1)
+                }
+
+                adjustCard(width: 150) {
+                    Text("Rotate")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.7))
+                    Button {
+                        videoRotation = videoRotation.next
+                    } label: {
+                        Label(videoRotation.label, systemImage: "rotate.right")
+                            .font(.caption.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .background(Color.white.opacity(0.1), in: Capsule())
+                            .foregroundStyle(.white)
+                    }
+                    .buttonStyle(.plain)
+
+                    Text("Fade")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.7))
+                    Picker("Fade", selection: $exportFade) {
+                        ForEach(ExportFade.allCases) { fade in
+                            Text(fade.title).tag(fade)
+                        }
+                    }
+                    .pickerStyle(.segmented)
                 }
 
                 adjustCard(width: 130) {
@@ -1135,6 +1182,8 @@ struct MainEditorView: View {
         isMuted = false
         playbackRate = .normal
         mirrorVideo = false
+        videoRotation = .deg0
+        exportFade = .none
         exportQuality = .high
         showOriginal = false
         clipboardOverlay = nil
@@ -1208,6 +1257,16 @@ struct MainEditorView: View {
         let item = OverlayItem(type: .sticker(image))
         overlays.append(item)
         selectedOverlayID = item.id
+    }
+
+    private func openDrawOnFrame() async {
+        guard let url = pickerManager.videoURL else { return }
+        guard let image = await FrameCaptureManager.captureFrame(from: url, at: playbackTime) else {
+            alertMessage = "Couldn't capture frame for drawing."
+            return
+        }
+        drawingBackground = image
+        showDrawingSheet = true
     }
 
     private func addQuickEmoji(_ emoji: String) {

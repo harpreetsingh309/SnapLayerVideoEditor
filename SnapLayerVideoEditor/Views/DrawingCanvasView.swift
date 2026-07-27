@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct DrawingCanvasView: View {
+    var backgroundImage: UIImage? = nil
     var onComplete: (UIImage) -> Void
     var onCancel: () -> Void
 
@@ -9,6 +10,7 @@ struct DrawingCanvasView: View {
     @State private var currentStroke: [CGPoint] = []
     @State private var inkColor: Color = EditorTheme.cyan
     @State private var lineWidth: CGFloat = 6
+    @State private var canvasSize: CGSize = .zero
 
     private let palette: [Color] = [
         EditorTheme.cyan, .white, EditorTheme.amber, EditorTheme.coral, .black, .green
@@ -23,30 +25,45 @@ struct DrawingCanvasView: View {
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
                         .strokeBorder(EditorTheme.cyan.opacity(0.3), lineWidth: 1)
 
-                    Canvas { context, _ in
-                        for stroke in strokes + (currentStroke.isEmpty ? [] : [currentStroke]) {
-                            guard stroke.count > 1 else { continue }
-                            var path = Path()
-                            path.addLines(stroke)
-                            context.stroke(
-                                path,
-                                with: .color(inkColor),
-                                style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
-                            )
-                        }
-                    }
-                    .gesture(
-                        DragGesture(minimumDistance: 0)
-                            .onChanged { value in
-                                currentStroke.append(value.location)
+                    GeometryReader { geo in
+                        ZStack {
+                            if let backgroundImage {
+                                Image(uiImage: backgroundImage)
+                                    .resizable()
+                                    .scaledToFit()
+                                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                                    .opacity(0.95)
                             }
-                            .onEnded { _ in
-                                if !currentStroke.isEmpty {
-                                    strokes.append(currentStroke)
-                                    currentStroke = []
+
+                            Canvas { context, _ in
+                                for stroke in strokes + (currentStroke.isEmpty ? [] : [currentStroke]) {
+                                    guard stroke.count > 1 else { continue }
+                                    var path = Path()
+                                    path.addLines(stroke)
+                                    context.stroke(
+                                        path,
+                                        with: .color(inkColor),
+                                        style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
+                                    )
                                 }
                             }
-                    )
+                            .gesture(
+                                DragGesture(minimumDistance: 0)
+                                    .onChanged { value in
+                                        currentStroke.append(value.location)
+                                    }
+                                    .onEnded { _ in
+                                        if !currentStroke.isEmpty {
+                                            strokes.append(currentStroke)
+                                            currentStroke = []
+                                        }
+                                    }
+                            )
+                        }
+                        .onAppear { canvasSize = geo.size }
+                        .onChange(of: geo.size) { _, size in canvasSize = size }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.horizontal)
@@ -86,7 +103,7 @@ struct DrawingCanvasView: View {
                 .foregroundStyle(.white)
             }
             .background(EditorTheme.ink.ignoresSafeArea())
-            .navigationTitle("Draw")
+            .navigationTitle(backgroundImage == nil ? "Draw" : "Draw on Frame")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -105,29 +122,42 @@ struct DrawingCanvasView: View {
     }
 
     private func renderImage() -> UIImage? {
-        let size = CGSize(width: 512, height: 512)
+        let size: CGSize
+        if let backgroundImage {
+            size = backgroundImage.size
+        } else {
+            let side = max(canvasSize.width, canvasSize.height, 512)
+            size = CGSize(width: side, height: side)
+        }
+
         let renderer = UIGraphicsImageRenderer(size: size)
         return renderer.image { ctx in
-            UIColor.clear.setFill()
-            ctx.fill(CGRect(origin: .zero, size: size))
+            if let backgroundImage {
+                backgroundImage.draw(in: CGRect(origin: .zero, size: size))
+            } else {
+                UIColor.clear.setFill()
+                ctx.fill(CGRect(origin: .zero, size: size))
+            }
+
+            let scaleX = size.width / max(canvasSize.width, 1)
+            let scaleY = size.height / max(canvasSize.height, 1)
+            let strokeScale = (scaleX + scaleY) / 2
 
             let uiColor = UIColor(inkColor)
             uiColor.setStroke()
-            let path = UIBezierPath()
-            path.lineCapStyle = .round
-            path.lineJoinStyle = .round
-            path.lineWidth = lineWidth * (512 / 300)
 
-            // Strokes were drawn in view coords; normalize roughly into 512 square.
-            // Using absolute points from canvas is imperfect but OK for sticker use.
             for stroke in strokes {
                 guard let first = stroke.first else { continue }
-                path.move(to: first)
+                let path = UIBezierPath()
+                path.lineCapStyle = .round
+                path.lineJoinStyle = .round
+                path.lineWidth = lineWidth * strokeScale
+                path.move(to: CGPoint(x: first.x * scaleX, y: first.y * scaleY))
                 for point in stroke.dropFirst() {
-                    path.addLine(to: point)
+                    path.addLine(to: CGPoint(x: point.x * scaleX, y: point.y * scaleY))
                 }
+                path.stroke()
             }
-            path.stroke()
         }
     }
 }

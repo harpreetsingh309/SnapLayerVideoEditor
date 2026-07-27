@@ -200,6 +200,60 @@ enum AspectGuide: String, CaseIterable, Identifiable {
     }
 }
 
+enum VideoRotation: Int, CaseIterable, Identifiable {
+    case deg0 = 0
+    case deg90 = 90
+    case deg180 = 180
+    case deg270 = 270
+
+    var id: Int { rawValue }
+
+    var label: String {
+        "\(rawValue)°"
+    }
+
+    var radians: CGFloat {
+        CGFloat(rawValue) * .pi / 180
+    }
+
+    var next: VideoRotation {
+        switch self {
+        case .deg0: return .deg90
+        case .deg90: return .deg180
+        case .deg180: return .deg270
+        case .deg270: return .deg0
+        }
+    }
+
+    var swapsDimensions: Bool {
+        self == .deg90 || self == .deg270
+    }
+}
+
+enum ExportFade: String, CaseIterable, Identifiable {
+    case none
+    case short
+    case medium
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .none: return "Off"
+        case .short: return "0.5s"
+        case .medium: return "1s"
+        }
+    }
+
+    var duration: Double {
+        switch self {
+        case .none: return 0
+        case .short: return 0.5
+        case .medium: return 1.0
+        }
+    }
+}
+
 enum ExportQuality: String, CaseIterable, Identifiable {
     case high
     case medium
