@@ -5,6 +5,7 @@ struct OverlayCanvasView: View {
     @Binding var selectedOverlayID: UUID?
     var showGrid: Bool = false
     var aspectGuide: AspectGuide = .free
+    var playbackTime: Double = 0
     /// Leave the player control strip tappable underneath.
     var controlsBottomInset: CGFloat = 0
     var onChanged: (() -> Void)?
@@ -33,6 +34,7 @@ struct OverlayCanvasView: View {
                 }
 
                 ForEach($overlays) { $item in
+                    let visible = item.isVisible(at: playbackTime) || selectedOverlayID == item.id
                     OverlayItemView(
                         item: $item,
                         canvasSize: geo.size,
@@ -47,6 +49,8 @@ struct OverlayCanvasView: View {
                         },
                         onChanged: { onChanged?() }
                     )
+                    .opacity(visible ? 1 : 0.18)
+                    .allowsHitTesting(visible || selectedOverlayID == item.id)
                 }
             }
         }
@@ -222,6 +226,9 @@ private struct OverlayItemView: View {
                 .resizable()
                 .scaledToFit()
                 .frame(width: 120, height: 120)
+        case .shape(let kind):
+            ShapeOverlayView(kind: kind, color: item.textColor)
+                .frame(width: 120, height: 120)
         }
     }
 
@@ -288,5 +295,41 @@ private struct OverlayItemView: View {
                 baseRotation = item.rotation
                 onChanged()
             }
+    }
+}
+
+private struct ShapeOverlayView: View {
+    let kind: OverlayShapeKind
+    let color: Color
+
+    var body: some View {
+        Canvas { context, size in
+            let rect = CGRect(origin: .zero, size: size).insetBy(dx: 10, dy: 10)
+            var path = Path()
+            switch kind {
+            case .circle:
+                path.addEllipse(in: rect)
+            case .rect:
+                path.addRoundedRect(in: rect, cornerSize: CGSize(width: 14, height: 14))
+            case .line:
+                path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+                path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+            case .arrow:
+                path.move(to: CGPoint(x: rect.minX, y: rect.maxY - 8))
+                path.addLine(to: CGPoint(x: rect.maxX - 18, y: rect.minY + 18))
+                path.addLine(to: CGPoint(x: rect.maxX - 18, y: rect.minY + 36))
+                path.move(to: CGPoint(x: rect.maxX - 18, y: rect.minY + 18))
+                path.addLine(to: CGPoint(x: rect.maxX - 36, y: rect.minY + 18))
+            }
+            context.stroke(
+                path,
+                with: .color(color),
+                style: StrokeStyle(lineWidth: kind == .line ? 8 : 5, lineCap: .round, lineJoin: .round)
+            )
+            if kind == .circle || kind == .rect {
+                context.fill(path, with: .color(color.opacity(0.18)))
+            }
+        }
+        .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
     }
 }

@@ -38,6 +38,7 @@ enum ExportManager {
         videoRotation: VideoRotation = .deg0,
         aspectGuide: AspectGuide = .free,
         fade: ExportFade = .none,
+        reverseVideo: Bool = false,
         playbackRate: Double = 1.0,
         isMuted: Bool = false,
         volume: Float = 1.0,
@@ -88,6 +89,8 @@ enum ExportManager {
             videoRotation: videoRotation,
             aspectGuide: aspectGuide,
             fade: fade,
+            reverseVideo: reverseVideo,
+            trimStart: start,
             playbackRate: playbackRate,
             isMuted: isMuted,
             volume: volume,
@@ -200,6 +203,8 @@ enum ExportManager {
         videoRotation: VideoRotation,
         aspectGuide: AspectGuide,
         fade: ExportFade,
+        reverseVideo: Bool,
+        trimStart: Double,
         playbackRate: Double,
         isMuted: Bool,
         volume: Float,
@@ -222,7 +227,12 @@ enum ExportManager {
             preferredTrackID: kCMPersistentTrackID_Invalid
         ) else { throw ExportError.invalidAsset }
 
-        try compositionVideoTrack.insertTimeRange(CMTimeRange(start: .zero, duration: sourceDuration), of: videoTrack, at: .zero)
+        let fullRange = CMTimeRange(start: .zero, duration: sourceDuration)
+        if reverseVideo {
+            try insertReversed(track: videoTrack, into: compositionVideoTrack, timeRange: fullRange)
+        } else {
+            try compositionVideoTrack.insertTimeRange(fullRange, of: videoTrack, at: .zero)
+        }
 
         var compositionAudioTrack: AVMutableCompositionTrack?
         if let audioTrack = try await asset.loadTracks(withMediaType: .audio).first,
@@ -230,17 +240,22 @@ enum ExportManager {
             withMediaType: .audio,
             preferredTrackID: kCMPersistentTrackID_Invalid
            ) {
-            try mutableAudio.insertTimeRange(CMTimeRange(start: .zero, duration: sourceDuration), of: audioTrack, at: .zero)
+            if reverseVideo {
+                try? insertReversed(track: audioTrack, into: mutableAudio, timeRange: fullRange)
+            } else {
+                try? mutableAudio.insertTimeRange(fullRange, of: audioTrack, at: .zero)
+            }
             compositionAudioTrack = mutableAudio
         }
 
         let clampedRate = min(max(playbackRate, 0.25), 4.0)
+        let preScaleDuration = composition.duration
         if abs(clampedRate - 1.0) > 0.01 {
             let scaledDuration = CMTime(
-                seconds: sourceDuration.seconds / clampedRate,
+                seconds: preScaleDuration.seconds / clampedRate,
                 preferredTimescale: 600
             )
-            let scaleRange = CMTimeRange(start: .zero, duration: sourceDuration)
+            let scaleRange = CMTimeRange(start: .zero, duration: preScaleDuration)
             compositionVideoTrack.scaleTimeRange(scaleRange, toDuration: scaledDuration)
             compositionAudioTrack?.scaleTimeRange(scaleRange, toDuration: scaledDuration)
         }
@@ -285,20 +300,28 @@ enum ExportManager {
             ? canvasSize
             : oriented.size
 
+        let exportSeconds = max(outputDuration.seconds, 0.01)
         for item in overlays {
-            overlayContainer.addSublayer(
-                makeOverlayLayer(
-                    item: item,
-                    layoutSize: oriented.size,
-                    cropOrigin: crop.origin,
-                    canvasSize: safeCanvas
-                )
+            let layer = makeOverlayLayer(
+                item: item,
+                layoutSize: oriented.size,
+                cropOrigin: crop.origin,
+                canvasSize: safeCanvas
             )
+            applyVisibility(
+                to: layer,
+                item: item,
+                trimStart: trimStart,
+                exportDuration: exportSeconds,
+                playbackRate: clampedRate,
+                reversed: reverseVideo
+            )
+            overlayContainer.addSublayer(layer)
         }
 
         if fade.duration > 0 {
             parentLayer.addSublayer(
-                makeFadeLayer(size: renderSize, duration: outputDuration.seconds, fade: fade.duration)
+                makeFadeLayer(size: renderSize, duration: exportSeconds, fade: fade.duration)
             )
         }
 
@@ -320,6 +343,81 @@ enum ExportManager {
             quality: quality,
             progress: progress
         )
+    }
+
+    private static func insertReversed(
+        track: AVAssetTrack,
+        into compositionTrack: AVMutableCompositionTrack,
+        timeRange: CMTimeRange
+    ) throws {
+        let step = CMTime(value: 1, timescale: 30)
+        var cursor = timeRange.end
+        var insertAt = CMTime.zero
+        while cursor > timeRange.start {
+            let start = CMTimeMaximum(timeRange.start, CMTimeSubtract(cursor, step))
+            let segment = CMTimeRange(start: start, end: cursor)
+            guard segment.duration.seconds > 0 else { break }
+            try compositionTrack.insertTimeRange(segment, of: track, at: insertAt)
+            insertAt = CMTimeAdd(insertAt, segment.duration)
+            cursor = start
+        }
+    }
+
+    private static func applyVisibility(
+        to layer: CALayer,
+        item: OverlayItem,
+        trimStart: Double,
+        exportDuration: Double,
+        playbackRate: Double,
+        reversed: Bool
+    ) {
+        let rate = max(playbackRate, 0.25)
+        func mapSourceTime(_ sourceTime: Double) -> Double {
+            let relative = max(0, (sourceTime - trimStart) / rate)
+            if reversed {
+                return max(0, exportDuration - relative)
+            }
+            return min(exportDuration, relative)
+        }
+
+        let start: Double
+        let end: Double
+        if reversed {
+            // Source window [s,e] maps to reversed export window.
+            let mappedStart = item.visibleStart.map(mapSourceTime) ?? exportDuration
+            let mappedEnd = item.visibleEnd.map(mapSourceTime) ?? 0
+            start = min(mappedEnd, mappedStart)
+            end = max(mappedEnd, mappedStart)
+        } else {
+            start = item.visibleStart.map(mapSourceTime) ?? 0
+            end = item.visibleEnd.map(mapSourceTime) ?? exportDuration
+        }
+
+        let visibleStart = min(max(0, start), exportDuration)
+        let visibleEnd = min(max(visibleStart + 0.05, end), exportDuration)
+        if abs(visibleStart) < 0.01 && abs(visibleEnd - exportDuration) < 0.01 {
+            return
+        }
+
+        layer.opacity = 0
+        let show = CABasicAnimation(keyPath: "opacity")
+        show.fromValue = 0
+        show.toValue = Float(item.opacity)
+        show.beginTime = AVCoreAnimationBeginTimeAtZero + visibleStart
+        show.duration = 0.01
+        show.fillMode = .forwards
+        show.isRemovedOnCompletion = false
+
+        let hide = CABasicAnimation(keyPath: "opacity")
+        hide.fromValue = Float(item.opacity)
+        hide.toValue = 0
+        hide.beginTime = AVCoreAnimationBeginTimeAtZero + visibleEnd
+        hide.duration = 0.01
+        hide.fillMode = .forwards
+        hide.isRemovedOnCompletion = false
+
+        layer.add(show, forKey: "show")
+        layer.add(hide, forKey: "hide")
     }
 
     private static func orientedTransform(
@@ -503,7 +601,46 @@ enum ExportManager {
             layer.position = center
             layer.setAffineTransform(transform)
             return layer
+
+        case .shape(let kind):
+            let base: CGFloat = 120 * avgScale
+            let bounds = CGRect(x: 0, y: 0, width: base, height: base)
+            let shape = CAShapeLayer()
+            shape.bounds = bounds
+            shape.position = center
+            shape.opacity = Float(item.opacity)
+            shape.setAffineTransform(transform)
+            shape.fillColor = UIColor(item.textColor).withAlphaComponent(0.18).cgColor
+            shape.strokeColor = UIColor(item.textColor).cgColor
+            shape.lineWidth = (kind == .line ? 8 : 5) * avgScale
+            shape.lineCap = .round
+            shape.lineJoin = .round
+            shape.path = shapePath(kind: kind, in: bounds.insetBy(dx: 10 * avgScale, dy: 10 * avgScale)).cgPath
+            if kind == .line || kind == .arrow {
+                shape.fillColor = UIColor.clear.cgColor
+            }
+            return shape
         }
+    }
+
+    private static func shapePath(kind: OverlayShapeKind, in rect: CGRect) -> UIBezierPath {
+        let path = UIBezierPath()
+        switch kind {
+        case .circle:
+            path.append(UIBezierPath(ovalIn: rect))
+        case .rect:
+            path.append(UIBezierPath(roundedRect: rect, cornerRadius: 14))
+        case .line:
+            path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+        case .arrow:
+            path.move(to: CGPoint(x: rect.minX, y: rect.maxY - 8))
+            path.addLine(to: CGPoint(x: rect.maxX - 18, y: rect.minY + 18))
+            path.addLine(to: CGPoint(x: rect.maxX - 18, y: rect.minY + 36))
+            path.move(to: CGPoint(x: rect.maxX - 18, y: rect.minY + 18))
+            path.addLine(to: CGPoint(x: rect.maxX - 36, y: rect.minY + 18))
+        }
+        return path
     }
 
     // MARK: - Helpers

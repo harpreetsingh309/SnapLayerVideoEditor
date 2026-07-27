@@ -40,6 +40,7 @@ struct MainEditorView: View {
     @State private var mirrorVideo = false
     @State private var videoRotation: VideoRotation = .deg0
     @State private var exportFade: ExportFade = .none
+    @State private var reverseVideo = false
     @State private var exportQuality: ExportQuality = .high
     @State private var showOriginal = false
     @State private var clipboardOverlay: OverlayItem?
@@ -143,6 +144,7 @@ struct MainEditorView: View {
                     videoRotation: videoRotation,
                     aspectGuide: aspectGuide,
                     fade: exportFade,
+                    reverseVideo: reverseVideo,
                     playbackRate: playbackRate,
                     isMuted: isMuted,
                     volume: volume,
@@ -318,6 +320,7 @@ struct MainEditorView: View {
                         selectedOverlayID: $selectedOverlayID,
                         showGrid: showGrid,
                         aspectGuide: aspectGuide,
+                        playbackTime: playbackTime,
                         controlsBottomInset: VideoPlayerView.controlsReservedHeight,
                         onChanged: { history.checkpoint(overlays) }
                     )
@@ -412,6 +415,20 @@ struct MainEditorView: View {
                         )
                     }
 
+                    if case .shape = selectedOverlay()?.type {
+                        ForEach(EditorTheme.textPresets.prefix(6), id: \.self) { color in
+                            Button {
+                                setSelectedShapeColor(color)
+                            } label: {
+                                Circle()
+                                    .fill(color)
+                                    .frame(width: 28, height: 28)
+                                    .overlay(Circle().strokeBorder(Color.white.opacity(0.25), lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
                     Button {
                         withAnimation(.easeInOut(duration: 0.2)) {
                             selectedOverlayID = nil
@@ -430,21 +447,77 @@ struct MainEditorView: View {
             }
 
             if let index = selectedOverlayIndex {
-                HStack(spacing: 10) {
-                    Text("Opacity")
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.white.opacity(0.7))
-                    Slider(
-                        value: Binding(
-                            get: { overlays[index].opacity },
-                            set: { overlays[index].opacity = $0 }
-                        ),
-                        in: 0.15...1
-                    ) { editing in
-                        if !editing { history.checkpoint(overlays) }
+                let clipStart = trimStart
+                let clipEnd = trimEnd > trimStart ? trimEnd : max(pickerManager.duration, trimStart + 0.2)
+
+                VStack(spacing: 6) {
+                    HStack(spacing: 10) {
+                        Text("Opacity")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.7))
+                            .frame(width: 44, alignment: .leading)
+                        Slider(
+                            value: Binding(
+                                get: { overlays[index].opacity },
+                                set: { overlays[index].opacity = $0 }
+                            ),
+                            in: 0.15...1
+                        ) { editing in
+                            if !editing { history.checkpoint(overlays) }
+                        }
+                        .tint(EditorTheme.cyan)
+                        .controlSize(.small)
                     }
-                    .tint(EditorTheme.cyan)
-                    .controlSize(.small)
+
+                    HStack(spacing: 10) {
+                        Text("In")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.7))
+                            .frame(width: 44, alignment: .leading)
+                        Slider(
+                            value: Binding(
+                                get: { overlays[index].visibleStart ?? clipStart },
+                                set: { newValue in
+                                    let end = overlays[index].visibleEnd ?? clipEnd
+                                    overlays[index].visibleStart = min(newValue, end - 0.1)
+                                }
+                            ),
+                            in: clipStart...clipEnd
+                        ) { editing in
+                            if !editing { history.checkpoint(overlays) }
+                        }
+                        .tint(EditorTheme.amber)
+                        .controlSize(.small)
+                        Text(formatTime(overlays[index].visibleStart ?? clipStart))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.55))
+                            .frame(width: 40, alignment: .trailing)
+                    }
+
+                    HStack(spacing: 10) {
+                        Text("Out")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.7))
+                            .frame(width: 44, alignment: .leading)
+                        Slider(
+                            value: Binding(
+                                get: { overlays[index].visibleEnd ?? clipEnd },
+                                set: { newValue in
+                                    let start = overlays[index].visibleStart ?? clipStart
+                                    overlays[index].visibleEnd = max(newValue, start + 0.1)
+                                }
+                            ),
+                            in: clipStart...clipEnd
+                        ) { editing in
+                            if !editing { history.checkpoint(overlays) }
+                        }
+                        .tint(EditorTheme.coral)
+                        .controlSize(.small)
+                        Text(formatTime(overlays[index].visibleEnd ?? clipEnd))
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.white.opacity(0.55))
+                            .frame(width: 40, alignment: .trailing)
+                    }
                 }
                 .padding(.horizontal, 16)
             }
@@ -479,7 +552,7 @@ struct MainEditorView: View {
                         .transition(.opacity)
                 }
             }
-            .frame(maxHeight: 130, alignment: .top)
+            .frame(maxHeight: 168, alignment: .top)
             .clipped()
         }
         .padding(.top, 8)
@@ -689,6 +762,24 @@ struct MainEditorView: View {
                 }
                 .frame(width: 80)
 
+                ForEach(OverlayShapeKind.allCases) { shape in
+                    Button {
+                        addShapeOverlay(shape)
+                    } label: {
+                        VStack(spacing: 6) {
+                            Image(systemName: shape.systemImage)
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(EditorTheme.cyan)
+                            Text(shape.title)
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(.white.opacity(0.8))
+                        }
+                        .frame(width: 64, height: 72)
+                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+
                 ForEach(EditorTheme.quickEmojis, id: \.self) { emoji in
                     Button {
                         addQuickEmoji(emoji)
@@ -749,6 +840,11 @@ struct MainEditorView: View {
                     labeledSlider("Saturation", value: $adjustments.saturation, range: 0...2)
                 }
 
+                adjustCard(width: 200) {
+                    labeledSlider("Vignette", value: $adjustments.vignette, range: 0...1)
+                    labeledSlider("Warmth", value: $adjustments.warmth, range: -1...1)
+                }
+
                 adjustCard(width: 170) {
                     Text("Aspect")
                         .font(.caption2.weight(.semibold))
@@ -793,7 +889,7 @@ struct MainEditorView: View {
                     .pickerStyle(.segmented)
                 }
 
-                adjustCard(width: 130) {
+                adjustCard(width: 150) {
                     Toggle(isOn: $isLooping) {
                         Text("Loop")
                             .font(.caption.weight(.semibold))
@@ -807,6 +903,13 @@ struct MainEditorView: View {
                             .foregroundStyle(.white)
                     }
                     .tint(EditorTheme.cyan)
+
+                    Toggle(isOn: $reverseVideo) {
+                        Text("Reverse")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .tint(EditorTheme.amber)
 
                     Button {
                         isMuted.toggle()
@@ -894,7 +997,7 @@ struct MainEditorView: View {
         }
         .padding(10)
         .frame(width: width, alignment: .topLeading)
-        .frame(height: 118, alignment: .top)
+        .frame(height: 132, alignment: .top)
         .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
@@ -1184,6 +1287,7 @@ struct MainEditorView: View {
         mirrorVideo = false
         videoRotation = .deg0
         exportFade = .none
+        reverseVideo = false
         exportQuality = .high
         showOriginal = false
         clipboardOverlay = nil
@@ -1281,6 +1385,23 @@ struct MainEditorView: View {
         let item = template.makeOverlay()
         overlays.append(item)
         selectedOverlayID = item.id
+    }
+
+    private func addShapeOverlay(_ kind: OverlayShapeKind) {
+        history.checkpoint(overlays)
+        let item = OverlayItem(
+            type: .shape(kind),
+            textColor: EditorTheme.cyan,
+            scale: 1.1
+        )
+        overlays.append(item)
+        selectedOverlayID = item.id
+    }
+
+    private func setSelectedShapeColor(_ color: Color) {
+        guard let index = selectedOverlayIndex, case .shape = overlays[index].type else { return }
+        history.checkpoint(overlays)
+        overlays[index].textColor = color
     }
 
     private func duplicateSelected() {

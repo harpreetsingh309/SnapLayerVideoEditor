@@ -177,6 +177,24 @@ enum FilterManager {
         controls.contrast = Float(adjustments.contrast)
         controls.saturation = Float(adjustments.saturation)
         output = controls.outputImage ?? output
+
+        if abs(adjustments.warmth) > 0.001 {
+            let temp = CIFilter.temperatureAndTint()
+            temp.inputImage = output
+            temp.neutral = CIVector(x: 6500, y: 0)
+            let target = 6500 - adjustments.warmth * 1800
+            temp.targetNeutral = CIVector(x: CGFloat(target), y: CGFloat(adjustments.warmth * 20))
+            output = temp.outputImage ?? output
+        }
+
+        if adjustments.vignette > 0.001 {
+            let vignette = CIFilter.vignette()
+            vignette.inputImage = output
+            vignette.intensity = Float(adjustments.vignette * 1.4)
+            vignette.radius = Float(1.2 + adjustments.vignette)
+            output = vignette.outputImage?.cropped(to: image.extent) ?? output
+        }
+
         return output
     }
 

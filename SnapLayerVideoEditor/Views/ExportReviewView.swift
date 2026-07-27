@@ -11,6 +11,7 @@ struct ExportReviewView: View {
     let videoRotation: VideoRotation
     let aspectGuide: AspectGuide
     let fade: ExportFade
+    let reverseVideo: Bool
     let playbackRate: PlaybackRate
     let isMuted: Bool
     let volume: Float
@@ -113,6 +114,7 @@ struct ExportReviewView: View {
             summaryRow("Aspect", aspectGuide.title)
             summaryRow("Rotate", videoRotation.label)
             summaryRow("Fade", fade.title)
+            summaryRow("Reverse", reverseVideo ? "On" : "Off")
             summaryRow("Mirror", mirrorVideo ? "On" : "Off")
             summaryRow(
                 "Adjust",
@@ -252,6 +254,7 @@ struct ExportReviewView: View {
                 videoRotation: videoRotation,
                 aspectGuide: aspectGuide,
                 fade: fade,
+                reverseVideo: reverseVideo,
                 playbackRate: playbackRate.rawValue,
                 isMuted: isMuted,
                 volume: volume,

@@ -3,9 +3,37 @@ import Foundation
 import SwiftUI
 import UIKit
 
+enum OverlayShapeKind: String, CaseIterable, Identifiable {
+    case circle
+    case rect
+    case arrow
+    case line
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .circle: return "Circle"
+        case .rect: return "Rect"
+        case .arrow: return "Arrow"
+        case .line: return "Line"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .circle: return "circle"
+        case .rect: return "rectangle"
+        case .arrow: return "arrow.up.right"
+        case .line: return "line.diagonal"
+        }
+    }
+}
+
 enum OverlayType: Equatable {
     case text(String)
     case sticker(UIImage)
+    case shape(OverlayShapeKind)
 
     static func == (lhs: OverlayType, rhs: OverlayType) -> Bool {
         switch (lhs, rhs) {
@@ -13,6 +41,8 @@ enum OverlayType: Equatable {
             return a == b
         case (.sticker(let a), .sticker(let b)):
             return a.pngData() == b.pngData()
+        case (.shape(let a), .shape(let b)):
+            return a == b
         default:
             return false
         }
@@ -86,6 +116,9 @@ struct OverlayItem: Identifiable, Equatable {
     var showOutline: Bool
     var hasBackground: Bool
     var backgroundColor: Color
+    /// Absolute source timeline seconds; nil means visible for the full exported clip.
+    var visibleStart: Double?
+    var visibleEnd: Double?
 
     init(
         id: UUID = UUID(),
@@ -102,7 +135,9 @@ struct OverlayItem: Identifiable, Equatable {
         isLocked: Bool = false,
         showOutline: Bool = false,
         hasBackground: Bool = false,
-        backgroundColor: Color = .black.opacity(0.55)
+        backgroundColor: Color = .black.opacity(0.55),
+        visibleStart: Double? = nil,
+        visibleEnd: Double? = nil
     ) {
         self.id = id
         self.type = type
@@ -119,6 +154,14 @@ struct OverlayItem: Identifiable, Equatable {
         self.showOutline = showOutline
         self.hasBackground = hasBackground
         self.backgroundColor = backgroundColor
+        self.visibleStart = visibleStart
+        self.visibleEnd = visibleEnd
+    }
+
+    func isVisible(at time: Double) -> Bool {
+        if let visibleStart, time + 0.001 < visibleStart { return false }
+        if let visibleEnd, time > visibleEnd + 0.001 { return false }
+        return true
     }
 
     func duplicated(offset: Bool = true) -> OverlayItem {
@@ -138,7 +181,9 @@ struct OverlayItem: Identifiable, Equatable {
             isLocked: false,
             showOutline: showOutline,
             hasBackground: hasBackground,
-            backgroundColor: backgroundColor
+            backgroundColor: backgroundColor,
+            visibleStart: visibleStart,
+            visibleEnd: visibleEnd
         )
     }
 
@@ -158,6 +203,8 @@ struct OverlayItem: Identifiable, Equatable {
             && lhs.showOutline == rhs.showOutline
             && lhs.hasBackground == rhs.hasBackground
             && lhs.backgroundColor == rhs.backgroundColor
+            && lhs.visibleStart == rhs.visibleStart
+            && lhs.visibleEnd == rhs.visibleEnd
     }
 }
 
@@ -165,9 +212,15 @@ struct ColorAdjustments: Equatable {
     var brightness: Double = 0
     var contrast: Double = 1
     var saturation: Double = 1
+    var vignette: Double = 0
+    var warmth: Double = 0
 
     var isIdentity: Bool {
-        abs(brightness) < 0.001 && abs(contrast - 1) < 0.001 && abs(saturation - 1) < 0.001
+        abs(brightness) < 0.001
+            && abs(contrast - 1) < 0.001
+            && abs(saturation - 1) < 0.001
+            && abs(vignette) < 0.001
+            && abs(warmth) < 0.001
     }
 
     static let `default` = ColorAdjustments()
