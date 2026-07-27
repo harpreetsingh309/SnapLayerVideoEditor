@@ -132,6 +132,9 @@ struct MainEditorView: View {
                     trimStart: trimStart,
                     trimEnd: trimEnd > 0 ? trimEnd : pickerManager.duration,
                     mirrorVideo: mirrorVideo,
+                    playbackRate: playbackRate,
+                    isMuted: isMuted,
+                    volume: volume,
                     canvasSize: canvasSize,
                     creditManager: creditManager,
                     exportQuality: $exportQuality,
@@ -598,6 +601,34 @@ struct MainEditorView: View {
                     dockAction("Add Text", systemImage: "plus.bubble.fill", emphasized: true)
                 }
                 .frame(width: 88)
+
+                ForEach(CaptionTemplate.all) { template in
+                    Button {
+                        applyCaptionTemplate(template)
+                    } label: {
+                        VStack(spacing: 6) {
+                            Text(template.title)
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(.white)
+                            Text(template.sampleText)
+                                .font(.system(size: 11, weight: template.fontStyle.weight, design: template.fontStyle.design))
+                                .foregroundStyle(template.textColor)
+                                .lineLimit(1)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background {
+                                    if template.hasBackground {
+                                        Capsule().fill(template.backgroundColor)
+                                    } else {
+                                        Capsule().strokeBorder(Color.white.opacity(0.2), lineWidth: 1)
+                                    }
+                                }
+                        }
+                        .frame(width: 86, height: 72)
+                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
 
                 ForEach(EditorTheme.quickEmojis, id: \.self) { emoji in
                     Button {
@@ -1182,6 +1213,13 @@ struct MainEditorView: View {
     private func addQuickEmoji(_ emoji: String) {
         history.checkpoint(overlays)
         let item = OverlayItem(type: .text(emoji), fontSize: 48)
+        overlays.append(item)
+        selectedOverlayID = item.id
+    }
+
+    private func applyCaptionTemplate(_ template: CaptionTemplate) {
+        history.checkpoint(overlays)
+        let item = template.makeOverlay()
         overlays.append(item)
         selectedOverlayID = item.id
     }

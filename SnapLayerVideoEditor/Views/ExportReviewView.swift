@@ -8,6 +8,9 @@ struct ExportReviewView: View {
     let trimStart: Double
     let trimEnd: Double
     let mirrorVideo: Bool
+    let playbackRate: PlaybackRate
+    let isMuted: Bool
+    let volume: Float
     let canvasSize: CGSize
     @Bindable var creditManager: CreditManager
     @Binding var exportQuality: ExportQuality
@@ -102,6 +105,8 @@ struct ExportReviewView: View {
             summaryRow("Filter", filter.displayName)
             summaryRow("Overlays", "\(overlays.count)")
             summaryRow("Trim", String(format: "%.1fs", trimLength))
+            summaryRow("Speed", playbackRate.label)
+            summaryRow("Audio", isMuted ? "Muted" : String(format: "%.0f%%", volume * 100))
             summaryRow("Mirror", mirrorVideo ? "On" : "Off")
             summaryRow(
                 "Adjust",
@@ -238,6 +243,9 @@ struct ExportReviewView: View {
                 trimStart: trimStart,
                 trimEnd: trimEnd > 0 ? trimEnd : nil,
                 mirrorVideo: mirrorVideo,
+                playbackRate: playbackRate.rawValue,
+                isMuted: isMuted,
+                volume: volume,
                 quality: exportQuality,
                 creditManager: creditManager,
                 canvasSize: canvasSize,

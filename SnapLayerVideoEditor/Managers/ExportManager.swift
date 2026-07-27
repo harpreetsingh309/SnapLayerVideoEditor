@@ -35,6 +35,9 @@ enum ExportManager {
         trimStart: Double = 0,
         trimEnd: Double? = nil,
         mirrorVideo: Bool = false,
+        playbackRate: Double = 1.0,
+        isMuted: Bool = false,
+        volume: Float = 1.0,
         quality: ExportQuality = .high,
         creditManager: CreditManager,
         canvasSize: CGSize,
@@ -79,6 +82,9 @@ enum ExportManager {
             overlays: overlays,
             canvasSize: canvasSize,
             mirrorVideo: mirrorVideo,
+            playbackRate: playbackRate,
+            isMuted: isMuted,
+            volume: volume,
             quality: quality,
             progress: { value in
                 let base: Double = (needsProcess || abs(start) > 0.01 || abs(end - fullDuration) > 0.01) ? 0.45 : 0
@@ -185,6 +191,9 @@ enum ExportManager {
         overlays: [OverlayItem],
         canvasSize: CGSize,
         mirrorVideo: Bool,
+        playbackRate: Double,
+        isMuted: Bool,
+        volume: Float,
         quality: ExportQuality,
         progress: (@Sendable (Double) -> Void)?
     ) async throws -> URL {
@@ -196,7 +205,7 @@ enum ExportManager {
         let naturalSize = try await videoTrack.load(.naturalSize)
         let transform = try await videoTrack.load(.preferredTransform)
         let renderSize = renderedSize(naturalSize: naturalSize, transform: transform)
-        let duration = try await asset.load(.duration)
+        let sourceDuration = try await asset.load(.duration)
 
         let composition = AVMutableComposition()
         guard let compositionVideoTrack = composition.addMutableTrack(
@@ -204,27 +213,41 @@ enum ExportManager {
             preferredTrackID: kCMPersistentTrackID_Invalid
         ) else { throw ExportError.invalidAsset }
 
-        try compositionVideoTrack.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: videoTrack, at: .zero)
+        try compositionVideoTrack.insertTimeRange(CMTimeRange(start: .zero, duration: sourceDuration), of: videoTrack, at: .zero)
 
+        var compositionAudioTrack: AVMutableCompositionTrack?
         if let audioTrack = try await asset.loadTracks(withMediaType: .audio).first,
-           let compositionAudioTrack = composition.addMutableTrack(
+           let mutableAudio = composition.addMutableTrack(
             withMediaType: .audio,
             preferredTrackID: kCMPersistentTrackID_Invalid
            ) {
-            try compositionAudioTrack.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: audioTrack, at: .zero)
+            try mutableAudio.insertTimeRange(CMTimeRange(start: .zero, duration: sourceDuration), of: audioTrack, at: .zero)
+            compositionAudioTrack = mutableAudio
         }
+
+        let clampedRate = min(max(playbackRate, 0.25), 4.0)
+        if abs(clampedRate - 1.0) > 0.01 {
+            let scaledDuration = CMTime(
+                seconds: sourceDuration.seconds / clampedRate,
+                preferredTimescale: 600
+            )
+            let scaleRange = CMTimeRange(start: .zero, duration: sourceDuration)
+            compositionVideoTrack.scaleTimeRange(scaleRange, toDuration: scaledDuration)
+            compositionAudioTrack?.scaleTimeRange(scaleRange, toDuration: scaledDuration)
+        }
+
+        let outputDuration = composition.duration
 
         let videoComposition = AVMutableVideoComposition()
         videoComposition.renderSize = renderSize
         videoComposition.frameDuration = CMTime(value: 1, timescale: 30)
 
         let instruction = AVMutableVideoCompositionInstruction()
-        instruction.timeRange = CMTimeRange(start: .zero, duration: duration)
+        instruction.timeRange = CMTimeRange(start: .zero, duration: outputDuration)
 
         let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: compositionVideoTrack)
         var outputTransform = transform
         if mirrorVideo {
-            // Flip horizontally around the rendered frame.
             outputTransform = transform
                 .concatenating(CGAffineTransform(scaleX: -1, y: 1))
                 .concatenating(CGAffineTransform(translationX: renderSize.width, y: 0))
@@ -258,12 +281,33 @@ enum ExportManager {
             in: parentLayer
         )
 
+        let audioMix = makeAudioMix(
+            track: compositionAudioTrack,
+            isMuted: isMuted,
+            volume: volume
+        )
+
         return try await exportSession(
             asset: composition,
             videoComposition: videoComposition,
+            audioMix: audioMix,
             quality: quality,
             progress: progress
         )
+    }
+
+    private static func makeAudioMix(
+        track: AVMutableCompositionTrack?,
+        isMuted: Bool,
+        volume: Float
+    ) -> AVAudioMix? {
+        guard let track else { return nil }
+        let params = AVMutableAudioMixInputParameters(track: track)
+        let level = isMuted ? 0 : max(0, min(volume, 1))
+        params.setVolume(level, at: .zero)
+        let mix = AVMutableAudioMix()
+        mix.inputParameters = [params]
+        return mix
     }
 
     private static func makeOverlayLayer(item: OverlayItem, renderSize: CGSize, canvasSize: CGSize) -> CALayer {
@@ -357,6 +401,7 @@ enum ExportManager {
     private static func exportSession(
         asset: AVAsset,
         videoComposition: AVVideoComposition?,
+        audioMix: AVAudioMix? = nil,
         quality: ExportQuality,
         progress: (@Sendable (Double) -> Void)?
     ) async throws -> URL {
@@ -370,6 +415,7 @@ enum ExportManager {
         exportSession.outputURL = outputURL
         exportSession.outputFileType = .mp4
         exportSession.videoComposition = videoComposition
+        exportSession.audioMix = audioMix
         try await runExport(exportSession, progress: progress)
         return outputURL
     }

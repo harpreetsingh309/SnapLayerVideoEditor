@@ -14,7 +14,7 @@ enum EditorLaunchIntent: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .editVideo: return "Edit Video"
         case .filters: return "Filters"
-        case .textStickers: return "Text & Stickers"
+        case .textStickers: return "Captions"
         case .draw: return "Draw"
         case .trim: return "Trim"
         case .adjust: return "Adjust"
@@ -25,7 +25,7 @@ enum EditorLaunchIntent: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .editVideo: return "Full editor with every tool"
         case .filters: return "Looks, tones, and vibes"
-        case .textStickers: return "Captions, emoji, stickers"
+        case .textStickers: return "Templates, text, and stickers"
         case .draw: return "Sketch over your clip"
         case .trim: return "Cut the start and end"
         case .adjust: return "Color, speed, and audio"

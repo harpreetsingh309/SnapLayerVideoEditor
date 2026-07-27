@@ -15,6 +15,11 @@ enum VideoFilter: String, CaseIterable, Identifiable {
     case mono
     case fade
     case dramatic
+    case sepia
+    case soft
+    case bloom
+    case haze
+    case punch
 
     var id: String { rawValue }
 
@@ -30,6 +35,11 @@ enum VideoFilter: String, CaseIterable, Identifiable {
         case .mono: return "Mono"
         case .fade: return "Fade"
         case .dramatic: return "Drama"
+        case .sepia: return "Sepia"
+        case .soft: return "Soft"
+        case .bloom: return "Bloom"
+        case .haze: return "Haze"
+        case .punch: return "Punch"
         }
     }
 
@@ -45,6 +55,11 @@ enum VideoFilter: String, CaseIterable, Identifiable {
         case .mono: return .secondary
         case .fade: return Color(red: 0.55, green: 0.45, blue: 0.7)
         case .dramatic: return .red
+        case .sepia: return Color(red: 0.72, green: 0.55, blue: 0.3)
+        case .soft: return Color(red: 0.85, green: 0.75, blue: 0.9)
+        case .bloom: return EditorTheme.amber
+        case .haze: return Color(red: 0.7, green: 0.8, blue: 0.85)
+        case .punch: return EditorTheme.coral
         }
     }
 }
@@ -101,6 +116,50 @@ enum FilterManager {
             contrast.saturation = 1.15
             contrast.brightness = -0.02
             return contrast.outputImage ?? inputCIImage
+        case .sepia:
+            let f = CIFilter.sepiaTone()
+            f.inputImage = inputCIImage
+            f.intensity = 0.75
+            return f.outputImage ?? inputCIImage
+        case .soft:
+            let controls = CIFilter.colorControls()
+            controls.inputImage = inputCIImage
+            controls.contrast = 0.92
+            controls.saturation = 0.9
+            controls.brightness = 0.04
+            let softened = controls.outputImage ?? inputCIImage
+            let bloom = CIFilter.bloom()
+            bloom.inputImage = softened
+            bloom.intensity = 0.35
+            bloom.radius = 6
+            return bloom.outputImage?.cropped(to: inputCIImage.extent) ?? softened
+        case .bloom:
+            let f = CIFilter.bloom()
+            f.inputImage = inputCIImage
+            f.intensity = 0.7
+            f.radius = 10
+            return f.outputImage?.cropped(to: inputCIImage.extent) ?? inputCIImage
+        case .haze:
+            let f = CIFilter.highlightShadowAdjust()
+            f.inputImage = inputCIImage
+            f.highlightAmount = 0.85
+            f.shadowAmount = 0.35
+            let hazed = f.outputImage ?? inputCIImage
+            let controls = CIFilter.colorControls()
+            controls.inputImage = hazed
+            controls.saturation = 0.85
+            controls.brightness = 0.03
+            return controls.outputImage ?? hazed
+        case .punch:
+            let vibrance = CIFilter.vibrance()
+            vibrance.inputImage = inputCIImage
+            vibrance.amount = 0.55
+            let punched = vibrance.outputImage ?? inputCIImage
+            let controls = CIFilter.colorControls()
+            controls.inputImage = punched
+            controls.contrast = 1.2
+            controls.saturation = 1.2
+            return controls.outputImage ?? punched
         }
     }
 
