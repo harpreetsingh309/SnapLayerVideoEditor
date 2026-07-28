@@ -47,13 +47,24 @@ struct MainEditorView: View {
     @State private var showDrawingSheet = false
     @State private var drawingBackground: UIImage?
     @State private var draftHasBackground = false
+    @State private var draftBackgroundColor: Color = .black.opacity(0.55)
     @State private var playbackTime: Double = 0
+    @State private var filterIntensity: Double = 1
+
+    @State private var musicURL: URL?
+    @State private var musicVolume: Float = 0.8
+    @State private var showMusicImporter = false
+    @State private var projectID: UUID = UUID()
+    @State private var didApplyProjectSnapshot = false
+    @State private var preserveTrimOnNextDuration = false
 
     @State private var draftText = ""
     @State private var draftTextColor: Color = .white
     @State private var draftFontStyle: OverlayFontStyle = .rounded
     @State private var draftFontSize: CGFloat = 32
     @State private var editingExistingText = false
+
+    private let initialProjectSnapshot: EditorProjectSnapshot?
 
     private let symbolStickers: [(name: String, tint: Color)] = [
         ("star.fill", .yellow),
@@ -73,11 +84,16 @@ struct MainEditorView: View {
     init(
         creditManager: CreditManager = CreditManager(),
         initialTool: EditorTool = .filters,
+        projectSnapshot: EditorProjectSnapshot? = nil,
         onClose: (() -> Void)? = nil
     ) {
         self.creditManager = creditManager
         self.onClose = onClose
+        self.initialProjectSnapshot = projectSnapshot
         _selectedTool = State(initialValue: initialTool)
+        if let projectSnapshot {
+            _projectID = State(initialValue: projectSnapshot.id)
+        }
     }
 
     private var selectedOverlayIndex: Int? {
@@ -98,16 +114,34 @@ struct MainEditorView: View {
         }
         .navigationBarHidden(true)
         .ignoresSafeArea(.keyboard)
-        .task { creditManager.checkAndResetCredits() }
+        .task {
+            creditManager.checkAndResetCredits()
+            await applyInitialProjectIfNeeded()
+        }
         .onChange(of: videoPickerItem) { _, item in
             Task { await pickerManager.loadVideo(from: item) }
         }
         .onChange(of: pickerManager.duration) { _, duration in
+            if preserveTrimOnNextDuration {
+                preserveTrimOnNextDuration = false
+                if trimEnd > duration {
+                    trimEnd = duration
+                    trimStart = min(trimStart, max(0, trimEnd - 0.2))
+                }
+                return
+            }
             trimStart = 0
             trimEnd = duration
         }
         .onChange(of: stickerPickerItem) { _, item in
             Task { await addSticker(from: item) }
+        }
+        .fileImporter(
+            isPresented: $showMusicImporter,
+            allowedContentTypes: [.audio],
+            allowsMultipleSelection: false
+        ) { result in
+            handleMusicImport(result)
         }
         .sheet(isPresented: $showTextSheet) { addTextSheet }
         .sheet(isPresented: $showStickerSymbols) { symbolStickerSheet }
@@ -138,6 +172,7 @@ struct MainEditorView: View {
                     overlays: overlays,
                     filter: selectedFilter,
                     adjustments: adjustments,
+                    filterIntensity: filterIntensity,
                     trimStart: trimStart,
                     trimEnd: trimEnd > 0 ? trimEnd : pickerManager.duration,
                     mirrorVideo: mirrorVideo,
@@ -148,6 +183,8 @@ struct MainEditorView: View {
                     playbackRate: playbackRate,
                     isMuted: isMuted,
                     volume: volume,
+                    musicURL: musicURL,
+                    musicVolume: musicVolume,
                     canvasSize: canvasSize,
                     creditManager: creditManager,
                     exportQuality: $exportQuality,
@@ -235,6 +272,29 @@ struct MainEditorView: View {
                 }
             }
 
+            if pickerManager.videoURL != nil {
+                PhotosPicker(selection: $videoPickerItem, matching: .videos) {
+                    Label("Replace", systemImage: "arrow.triangle.2.circlepath")
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(Color.white.opacity(0.1), in: Capsule())
+                        .foregroundStyle(.white)
+                }
+
+                Button {
+                    saveProjectCheckpoint()
+                } label: {
+                    Label("Save", systemImage: "square.and.arrow.down")
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .background(Color.white.opacity(0.1), in: Capsule())
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+            }
+
             if !creditManager.hasUnlimitedPro && creditManager.remainingCredits == 0 {
                 Button {
                     showPaywall = true
@@ -303,11 +363,17 @@ struct MainEditorView: View {
                         videoURL: pickerManager.videoURL,
                         selectedFilter: selectedFilter,
                         adjustments: adjustments,
+                        filterIntensity: filterIntensity,
                         trimStart: trimStart,
                         trimEnd: trimEnd > 0 ? trimEnd : pickerManager.duration,
                         mirrorVideo: mirrorVideo,
                         videoRotation: videoRotation,
+                        aspectGuide: aspectGuide,
+                        exportFade: exportFade,
+                        reverseVideo: reverseVideo,
                         showOriginal: showOriginal,
+                        musicURL: musicURL,
+                        musicVolume: musicVolume,
                         onTimeUpdate: { playbackTime = $0 },
                         isMuted: $isMuted,
                         playbackRate: $playbackRate,
@@ -388,6 +454,9 @@ struct MainEditorView: View {
                     }
                     selectionChip("Center", systemImage: "dot.scope", action: centerSelected)
                     selectionChip("Front", systemImage: "square.2.layers.3d.top.filled", action: bringSelectedForward)
+                    selectionChip("Back", systemImage: "square.2.layers.3d.bottom.filled", action: sendSelectedBackward)
+                    selectionChip("Delete", systemImage: "trash", action: deleteSelected)
+                    selectionChip("Reset Time", systemImage: "clock.arrow.circlepath", action: resetSelectedTiming)
                     selectionChip("Flip H", systemImage: "arrow.left.and.right.righttriangle.left.righttriangle.right", action: toggleFlipHorizontal)
                     selectionChip("Flip V", systemImage: "arrow.up.and.down.righttriangle.up.righttriangle.down", action: toggleFlipVertical)
                     selectionChip("Rotate", systemImage: "rotate.right", action: rotateSelected90)
@@ -552,7 +621,7 @@ struct MainEditorView: View {
                         .transition(.opacity)
                 }
             }
-            .frame(maxHeight: 168, alignment: .top)
+            .frame(maxHeight: 190, alignment: .top)
             .clipped()
         }
         .padding(.top, 8)
@@ -636,37 +705,56 @@ struct MainEditorView: View {
     }
 
     private var filterStrip: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 12) {
-                ForEach(VideoFilter.allCases) { filter in
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            selectedFilter = filter
+        VStack(spacing: 8) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    ForEach(VideoFilter.allCases) { filter in
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                selectedFilter = filter
+                            }
+                        } label: {
+                            VStack(spacing: 7) {
+                                Image(uiImage: FilterManager.thumbnail(for: filter))
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(width: 58, height: 58)
+                                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                                    .overlay {
+                                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                            .stroke(
+                                                selectedFilter == filter ? EditorTheme.cyan : .white.opacity(0.12),
+                                                lineWidth: selectedFilter == filter ? 2.5 : 1
+                                            )
+                                    }
+                                    .shadow(color: selectedFilter == filter ? EditorTheme.cyan.opacity(0.45) : .clear, radius: 8)
+                                Text(filter.displayName)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(selectedFilter == filter ? EditorTheme.cyan : .white.opacity(0.75))
+                            }
                         }
-                    } label: {
-                        VStack(spacing: 7) {
-                            Image(uiImage: FilterManager.thumbnail(for: filter))
-                                .resizable()
-                                .scaledToFill()
-                                .frame(width: 58, height: 58)
-                                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                        .stroke(
-                                            selectedFilter == filter ? EditorTheme.cyan : .white.opacity(0.12),
-                                            lineWidth: selectedFilter == filter ? 2.5 : 1
-                                        )
-                                }
-                                .shadow(color: selectedFilter == filter ? EditorTheme.cyan.opacity(0.45) : .clear, radius: 8)
-                            Text(filter.displayName)
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(selectedFilter == filter ? EditorTheme.cyan : .white.opacity(0.75))
-                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
+                .padding(.horizontal, 16)
             }
-            .padding(.horizontal, 16)
+
+            if selectedFilter != .none {
+                HStack(spacing: 10) {
+                    Text("Intensity")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.7))
+                        .frame(width: 58, alignment: .leading)
+                    Slider(value: $filterIntensity, in: 0...1)
+                        .tint(EditorTheme.cyan)
+                        .controlSize(.small)
+                    Text("\(Int(filterIntensity * 100))%")
+                        .font(.caption2.monospacedDigit().weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .frame(width: 36, alignment: .trailing)
+                }
+                .padding(.horizontal, 16)
+            }
         }
     }
 
@@ -681,6 +769,7 @@ struct MainEditorView: View {
                     draftFontSize = 32
                     draftShowOutline = false
                     draftHasBackground = false
+                    draftBackgroundColor = .black.opacity(0.55)
                     showTextSheet = true
                 } label: {
                     dockAction("Add Text", systemImage: "plus.bubble.fill", emphasized: true)
@@ -862,6 +951,41 @@ struct MainEditorView: View {
                     ), range: 0...1)
                 }
 
+                adjustCard(width: 180) {
+                    Text("Music")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white.opacity(0.7))
+                    Button {
+                        showMusicImporter = true
+                    } label: {
+                        Label(musicURL == nil ? "Add Audio" : "Replace", systemImage: "music.note")
+                            .font(.caption.weight(.bold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 8)
+                            .background(EditorTheme.cyan.opacity(0.9), in: Capsule())
+                            .foregroundStyle(.black)
+                    }
+                    .buttonStyle(.plain)
+
+                    if musicURL != nil {
+                        labeledSlider("Bed", value: Binding(
+                            get: { Double(musicVolume) },
+                            set: { musicVolume = Float($0) }
+                        ), range: 0...1)
+                        Button {
+                            musicURL = nil
+                        } label: {
+                            Label("Remove", systemImage: "xmark")
+                                .font(.caption.weight(.semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 6)
+                                .background(Color.white.opacity(0.1), in: Capsule())
+                                .foregroundStyle(.white)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
                 adjustCard(width: 150) {
                     Text("Rotate")
                         .font(.caption2.weight(.semibold))
@@ -1033,6 +1157,38 @@ struct MainEditorView: View {
             }
 
             HStack(spacing: 8) {
+                Button {
+                    setTrimInAtPlayhead()
+                } label: {
+                    Text("Set In")
+                        .font(.caption2.weight(.bold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(EditorTheme.cyan.opacity(0.9), in: Capsule())
+                        .foregroundStyle(.black)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    setTrimOutAtPlayhead()
+                } label: {
+                    Text("Set Out")
+                        .font(.caption2.weight(.bold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(EditorTheme.amber.opacity(0.95), in: Capsule())
+                        .foregroundStyle(.black)
+                }
+                .buttonStyle(.plain)
+
+                Text("at \(formatTime(playbackTime))")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.55))
+
+                Spacer(minLength: 0)
+            }
+
+            HStack(spacing: 8) {
                 Text("In")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.white.opacity(0.65))
@@ -1134,6 +1290,9 @@ struct MainEditorView: View {
                     }
                     Toggle("Outline", isOn: $draftShowOutline)
                     Toggle("Background", isOn: $draftHasBackground)
+                    if draftHasBackground {
+                        ColorPicker("Background Color", selection: $draftBackgroundColor)
+                    }
                 }
                 Section {
                     Text(draftText.isEmpty ? "Preview" : draftText)
@@ -1145,7 +1304,7 @@ struct MainEditorView: View {
                         .background {
                             if draftHasBackground {
                                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .fill(Color.black.opacity(0.55))
+                                    .fill(draftBackgroundColor)
                             }
                         }
                         .frame(maxWidth: .infinity)
@@ -1290,8 +1449,110 @@ struct MainEditorView: View {
         reverseVideo = false
         exportQuality = .high
         showOriginal = false
+        filterIntensity = 1
+        musicURL = nil
+        musicVolume = 0.8
         clipboardOverlay = nil
         playbackTime = 0
+        history.checkpoint(overlays)
+    }
+
+    private func setTrimInAtPlayhead() {
+        let duration = max(pickerManager.duration, 0.2)
+        let out = trimEnd > trimStart ? trimEnd : duration
+        trimStart = min(max(0, playbackTime), max(0, out - 0.2))
+    }
+
+    private func setTrimOutAtPlayhead() {
+        let duration = max(pickerManager.duration, 0.2)
+        trimEnd = max(min(playbackTime, duration), min(trimStart + 0.2, duration))
+    }
+
+    private func handleMusicImport(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            let accessed = url.startAccessingSecurityScopedResource()
+            defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let temp = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("SnapLayerMusic", isDirectory: true)
+                try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+                let destination = temp
+                    .appendingPathComponent(UUID().uuidString)
+                    .appendingPathExtension(url.pathExtension.isEmpty ? "m4a" : url.pathExtension)
+                if FileManager.default.fileExists(atPath: destination.path) {
+                    try FileManager.default.removeItem(at: destination)
+                }
+                try FileManager.default.copyItem(at: url, to: destination)
+                musicURL = destination
+            } catch {
+                alertMessage = "Couldn't import audio: \(error.localizedDescription)"
+            }
+        case .failure(let error):
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    private func saveProjectCheckpoint() {
+        guard let videoURL = pickerManager.videoURL else {
+            alertMessage = "Import a video first."
+            return
+        }
+        let snapshot = EditorProjectSnapshot(
+            id: projectID,
+            updatedAt: Date(),
+            videoURL: videoURL,
+            overlays: overlays,
+            filter: selectedFilter,
+            filterIntensity: filterIntensity,
+            adjustments: adjustments,
+            trimStart: trimStart,
+            trimEnd: trimEnd > 0 ? trimEnd : pickerManager.duration,
+            mirrorVideo: mirrorVideo,
+            videoRotation: videoRotation,
+            aspectGuide: aspectGuide,
+            exportFade: exportFade,
+            reverseVideo: reverseVideo,
+            playbackRate: playbackRate.rawValue,
+            isMuted: isMuted,
+            volume: volume,
+            exportQuality: exportQuality,
+            musicURL: musicURL,
+            musicVolume: musicVolume
+        )
+        do {
+            _ = try ProjectStore.save(snapshot)
+            alertMessage = "Project saved."
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    private func applyInitialProjectIfNeeded() async {
+        guard !didApplyProjectSnapshot, let snapshot = initialProjectSnapshot else { return }
+        didApplyProjectSnapshot = true
+        projectID = snapshot.id
+        overlays = snapshot.overlays
+        selectedFilter = snapshot.filter
+        filterIntensity = snapshot.filterIntensity
+        adjustments = snapshot.adjustments
+        trimStart = snapshot.trimStart
+        trimEnd = snapshot.trimEnd
+        preserveTrimOnNextDuration = true
+        mirrorVideo = snapshot.mirrorVideo
+        videoRotation = snapshot.videoRotation
+        aspectGuide = snapshot.aspectGuide
+        exportFade = snapshot.exportFade
+        reverseVideo = snapshot.reverseVideo
+        playbackRate = PlaybackRate(rawValue: snapshot.playbackRate) ?? .normal
+        isMuted = snapshot.isMuted
+        volume = snapshot.volume
+        exportQuality = snapshot.exportQuality
+        musicURL = snapshot.musicURL
+        musicVolume = snapshot.musicVolume
+        await pickerManager.loadVideo(url: snapshot.videoURL)
         history.checkpoint(overlays)
     }
 
@@ -1391,8 +1652,8 @@ struct MainEditorView: View {
         history.checkpoint(overlays)
         let item = OverlayItem(
             type: .shape(kind),
-            textColor: EditorTheme.cyan,
-            scale: 1.1
+            scale: 1.1,
+            textColor: EditorTheme.cyan
         )
         overlays.append(item)
         selectedOverlayID = item.id
@@ -1426,6 +1687,28 @@ struct MainEditorView: View {
         selectedOverlayID = item.id
     }
 
+    private func sendSelectedBackward() {
+        guard let index = selectedOverlayIndex, index > 0 else { return }
+        history.checkpoint(overlays)
+        let item = overlays.remove(at: index)
+        overlays.insert(item, at: index - 1)
+        selectedOverlayID = item.id
+    }
+
+    private func deleteSelected() {
+        guard let index = selectedOverlayIndex else { return }
+        history.checkpoint(overlays)
+        overlays.remove(at: index)
+        selectedOverlayID = nil
+    }
+
+    private func resetSelectedTiming() {
+        guard let index = selectedOverlayIndex else { return }
+        history.checkpoint(overlays)
+        overlays[index].visibleStart = nil
+        overlays[index].visibleEnd = nil
+    }
+
     private func beginEditSelectedText() {
         guard let item = selectedOverlay(), case .text(let string) = item.type else { return }
         editingExistingText = true
@@ -1435,6 +1718,7 @@ struct MainEditorView: View {
         draftFontSize = item.fontSize
         draftShowOutline = item.showOutline
         draftHasBackground = item.hasBackground
+        draftBackgroundColor = item.backgroundColor
         showTextSheet = true
     }
 
@@ -1450,14 +1734,17 @@ struct MainEditorView: View {
             overlays[index].fontSize = draftFontSize
             overlays[index].showOutline = draftShowOutline
             overlays[index].hasBackground = draftHasBackground
+            overlays[index].backgroundColor = draftBackgroundColor
         } else {
             let item = OverlayItem(
                 type: .text(text),
+                scale: 1.0,
                 textColor: draftTextColor,
                 fontSize: draftFontSize,
                 fontStyle: draftFontStyle,
                 showOutline: draftShowOutline,
-                hasBackground: draftHasBackground
+                hasBackground: draftHasBackground,
+                backgroundColor: draftBackgroundColor
             )
             overlays.append(item)
             selectedOverlayID = item.id

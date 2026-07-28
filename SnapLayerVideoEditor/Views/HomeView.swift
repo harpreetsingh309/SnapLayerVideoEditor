@@ -3,10 +3,12 @@ import SwiftUI
 struct HomeView: View {
     @Bindable var creditManager: CreditManager
     var onStart: (EditorLaunchIntent) -> Void
+    var onOpenProject: (UUID) -> Void
 
     @State private var appeared = false
     @State private var glowPulse = false
     @State private var showPaywall = false
+    @State private var latestProject: ProjectSummary?
 
     private let secondaryIntents = EditorLaunchIntent.allCases.filter { !$0.isPrimary }
 
@@ -24,9 +26,15 @@ struct HomeView: View {
                         .padding(.horizontal, 24)
                         .padding(.top, 28)
 
+                    if let latestProject {
+                        continueProjectButton(latestProject)
+                            .padding(.horizontal, 24)
+                            .padding(.top, 20)
+                    }
+
                     primaryCTA
                         .padding(.horizontal, 24)
-                        .padding(.top, 28)
+                        .padding(.top, latestProject == nil ? 28 : 14)
 
                     Text("Or start with")
                         .font(.caption.weight(.bold))
@@ -64,6 +72,7 @@ struct HomeView: View {
         }
         .onAppear {
             creditManager.checkAndResetCredits()
+            latestProject = ProjectStore.list().first
             withAnimation(.easeOut(duration: 0.65)) {
                 appeared = true
             }
@@ -193,6 +202,38 @@ struct HomeView: View {
         .opacity(appeared ? 1 : 0)
         .scaleEffect(appeared ? 1 : 0.96)
         .accessibilityHint("Opens the full video editor")
+    }
+
+    private func continueProjectButton(_ project: ProjectSummary) -> some View {
+        Button {
+            onOpenProject(project.id)
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: "arrow.clockwise.circle.fill")
+                    .font(.title2.weight(.semibold))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Continue Project")
+                        .font(.headline.weight(.bold))
+                    Text("Reopen your last saved edit · \(project.updatedAt.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.caption)
+                        .opacity(0.75)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "folder.fill")
+                    .font(.body.weight(.bold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
+            .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(EditorTheme.cyan.opacity(0.45), lineWidth: 1)
+            }
+        }
+        .buttonStyle(.plain)
+        .opacity(appeared ? 1 : 0)
+        .accessibilityHint("Opens the most recently saved project")
     }
 
     private func intentTile(_ intent: EditorLaunchIntent) -> some View {

@@ -5,6 +5,7 @@ struct ExportReviewView: View {
     let overlays: [OverlayItem]
     let filter: VideoFilter
     let adjustments: ColorAdjustments
+    var filterIntensity: Double = 1
     let trimStart: Double
     let trimEnd: Double
     let mirrorVideo: Bool
@@ -15,6 +16,8 @@ struct ExportReviewView: View {
     let playbackRate: PlaybackRate
     let isMuted: Bool
     let volume: Float
+    var musicURL: URL? = nil
+    var musicVolume: Float = 0.8
     let canvasSize: CGSize
     @Bindable var creditManager: CreditManager
     @Binding var exportQuality: ExportQuality
@@ -27,9 +30,14 @@ struct ExportReviewView: View {
     @State private var progress: Double = 0
     @State private var errorMessage: String?
     @State private var exportedURL: URL?
+    @State private var exportController = ExportSessionController()
 
     private var trimLength: Double {
         max(trimEnd - trimStart, 0)
+    }
+
+    private var exportStageLabel: String {
+        progress < 0.45 ? "Processing look…" : "Burning overlays…"
     }
 
     var body: some View {
@@ -66,9 +74,25 @@ struct ExportReviewView: View {
                         ProgressView(value: progress)
                             .tint(EditorTheme.cyan)
                             .frame(width: 220)
-                        Text("Rendering… \(Int(progress * 100))%")
+                        Text(exportStageLabel)
                             .font(.headline)
                             .foregroundStyle(.white)
+                        Text("\(Int(progress * 100))%")
+                            .font(.subheadline.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.75))
+
+                        Button {
+                            exportController.cancel()
+                        } label: {
+                            Text("Cancel")
+                                .font(.subheadline.weight(.bold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 20)
+                                .padding(.vertical, 10)
+                                .background(Color.white.opacity(0.14), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.top, 4)
                     }
                     .padding(24)
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -111,6 +135,10 @@ struct ExportReviewView: View {
             summaryRow("Trim", String(format: "%.1fs", trimLength))
             summaryRow("Speed", playbackRate.label)
             summaryRow("Audio", isMuted ? "Muted" : String(format: "%.0f%%", volume * 100))
+            summaryRow(
+                "Music",
+                musicURL == nil ? "None" : String(format: "%.0f%%", musicVolume * 100)
+            )
             summaryRow("Aspect", aspectGuide.title)
             summaryRow("Rotate", videoRotation.label)
             summaryRow("Fade", fade.title)
@@ -240,6 +268,7 @@ struct ExportReviewView: View {
         isExporting = true
         progress = 0
         errorMessage = nil
+        exportController.reset()
         defer { isExporting = false }
 
         do {
@@ -248,6 +277,7 @@ struct ExportReviewView: View {
                 overlays: overlays,
                 filter: filter,
                 adjustments: adjustments,
+                filterIntensity: filterIntensity,
                 trimStart: trimStart,
                 trimEnd: trimEnd > 0 ? trimEnd : nil,
                 mirrorVideo: mirrorVideo,
@@ -258,9 +288,12 @@ struct ExportReviewView: View {
                 playbackRate: playbackRate.rawValue,
                 isMuted: isMuted,
                 volume: volume,
+                musicURL: musicURL,
+                musicVolume: musicVolume,
                 quality: exportQuality,
                 creditManager: creditManager,
                 canvasSize: canvasSize,
+                exportController: exportController,
                 progress: { value in
                     Task { @MainActor in progress = value }
                 }
@@ -268,6 +301,8 @@ struct ExportReviewView: View {
             exportedURL = url
         } catch ExportError.noCreditsRemaining {
             onNeedPaywall()
+        } catch ExportError.exportCancelled {
+            errorMessage = ExportError.exportCancelled.localizedDescription
         } catch {
             errorMessage = error.localizedDescription
         }

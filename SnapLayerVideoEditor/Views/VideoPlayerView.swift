@@ -5,11 +5,17 @@ struct VideoPlayerView: View {
     let videoURL: URL?
     var selectedFilter: VideoFilter = .none
     var adjustments: ColorAdjustments = .default
+    var filterIntensity: Double = 1
     var trimStart: Double = 0
     var trimEnd: Double = 0
     var mirrorVideo: Bool = false
     var videoRotation: VideoRotation = .deg0
+    var aspectGuide: AspectGuide = .free
+    var exportFade: ExportFade = .none
+    var reverseVideo: Bool = false
     var showOriginal: Bool = false
+    var musicURL: URL? = nil
+    var musicVolume: Float = 0.8
     var onTimeUpdate: ((Double) -> Void)? = nil
     @Binding var isMuted: Bool
     @Binding var playbackRate: PlaybackRate
@@ -17,6 +23,7 @@ struct VideoPlayerView: View {
     @Binding var volume: Float
 
     @State private var player: AVPlayer?
+    @State private var musicPlayer: AVPlayer?
     @State private var isPlaying = false
     @State private var duration: Double = 0
     @State private var currentTime: Double = 0
@@ -26,6 +33,8 @@ struct VideoPlayerView: View {
     @State private var endObserver: NSObjectProtocol?
     @State private var statusObserver: NSKeyValueObservation?
     @State private var controlsVisible = true
+    @State private var loadGeneration = UUID()
+    @State private var reverseSourceEnd: Double = 0
 
     /// Bottom inset reserved so overlay canvas can leave controls tappable.
     static let controlsReservedHeight: CGFloat = 168
@@ -37,36 +46,124 @@ struct VideoPlayerView: View {
         return candidate
     }
 
+    private var timelineStart: Double {
+        reverseVideo ? 0 : trimStart
+    }
+
+    private var timelineEnd: Double {
+        if reverseVideo {
+            guard duration > 0.2 else { return .greatestFiniteMagnitude }
+            return duration
+        }
+        return effectiveTrimEnd
+    }
+
+    private var fadeOverlayOpacity: Double {
+        let fade = exportFade.duration
+        guard fade > 0 else { return 0 }
+
+        if reverseVideo {
+            let dur = max(duration, 0.01)
+            let safeFade = min(fade, max(dur / 2 - 0.05, 0.05))
+            let t = currentTime
+            if t < safeFade {
+                return max(0, 1 - (t / safeFade))
+            }
+            if t > dur - safeFade {
+                return min(1, max(0, (t - (dur - safeFade)) / safeFade))
+            }
+            return 0
+        }
+
+        let start = trimStart
+        let end = effectiveTrimEnd
+        guard end.isFinite else { return 0 }
+        let window = max(end - start, 0.01)
+        let safeFade = min(fade, max(window / 2 - 0.05, 0.05))
+        let t = currentTime
+        if t < start + safeFade {
+            return max(0, 1 - max(0, (t - start) / safeFade))
+        }
+        if t > end - safeFade {
+            return min(1, max(0, (t - (end - safeFade)) / safeFade))
+        }
+        return 0
+    }
+
     var body: some View {
         ZStack {
-            Color.black.opacity(0.35)
+            Color.black
 
             if let player {
-                VideoPlayerContainer(player: player)
-                    .scaleEffect(x: mirrorVideo ? -1 : 1, y: 1)
-                    .rotationEffect(.degrees(Double(videoRotation.rawValue)))
-                    .onAppear { applyLook(); applyAudio() }
-                    .onChange(of: selectedFilter) { _, _ in applyLook() }
-                    .onChange(of: adjustments) { _, _ in applyLook() }
-                    .onChange(of: showOriginal) { _, _ in applyLook() }
-                    .onChange(of: isMuted) { _, _ in applyAudio() }
-                    .onChange(of: volume) { _, _ in applyAudio() }
-                    .onChange(of: playbackRate) { _, _ in applyRateIfPlaying() }
+                GeometryReader { geo in
+                    let video = VideoPlayerContainer(player: player)
+                        .scaleEffect(x: mirrorVideo ? -1 : 1, y: 1)
+                        .rotationEffect(.degrees(Double(videoRotation.rawValue)))
+                        .frame(width: geo.size.width, height: geo.size.height)
 
-                VStack {
-                    Spacer()
-                    if controlsVisible {
-                        playbackControls
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    ZStack {
+                        if let ratio = aspectGuide.ratio {
+                            let frame = fittedRect(ratio: ratio, in: geo.size)
+                            video
+                                .mask(
+                                    Rectangle()
+                                        .frame(width: frame.width, height: frame.height)
+                                        .position(x: frame.midX, y: frame.midY)
+                                )
+                        } else {
+                            video
+                        }
+
+                        Color.black
+                            .opacity(fadeOverlayOpacity)
+                            .allowsHitTesting(false)
+
+                        VStack {
+                            Spacer()
+                            if controlsVisible {
+                                playbackControls
+                                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                            }
+                        }
+                        .zIndex(2)
                     }
                 }
-                .zIndex(2)
+                .onAppear { applyLook(); applyAudio(); syncMusicPlayer() }
+                .onChange(of: selectedFilter) { _, _ in applyLook() }
+                .onChange(of: adjustments) { _, _ in applyLook() }
+                .onChange(of: filterIntensity) { _, _ in applyLook() }
+                .onChange(of: showOriginal) { _, _ in applyLook() }
+                .onChange(of: isMuted) { _, _ in applyAudio() }
+                .onChange(of: volume) { _, _ in applyAudio() }
+                .onChange(of: musicVolume) { _, _ in applyMusicAudio() }
+                .onChange(of: playbackRate) { _, _ in applyRateIfPlaying() }
             } else {
                 emptyState
             }
         }
         .onChange(of: videoURL) { _, newURL in
             reloadPlayer(with: newURL)
+        }
+        .onChange(of: musicURL) { _, _ in
+            syncMusicPlayer()
+        }
+        .onChange(of: reverseVideo) { _, _ in
+            reloadPlayer(with: videoURL)
+            syncMusicPlayer()
+        }
+        .onChange(of: trimStart) { oldValue, newValue in
+            guard abs(oldValue - newValue) > 0.05 else { return }
+            if reverseVideo {
+                reloadPlayer(with: videoURL)
+            } else if let player, !isSeeking {
+                seek(to: max(newValue, currentTime < newValue ? newValue : currentTime))
+            }
+        }
+        .onChange(of: trimEnd) { oldValue, newValue in
+            guard abs(oldValue - newValue) > 0.05 else { return }
+            if reverseVideo {
+                reloadPlayer(with: videoURL)
+            }
         }
         .onAppear {
             reloadPlayer(with: videoURL)
@@ -120,8 +217,15 @@ struct VideoPlayerView: View {
                 GeometryReader { geo in
                     let width = geo.size.width
                     let total = max(duration, 0.01)
-                    let startX = width * CGFloat(trimStart / total)
-                    let endX = width * CGFloat(min(effectiveTrimEnd, total) / total)
+                    let startX: CGFloat
+                    let endX: CGFloat
+                    if reverseVideo {
+                        startX = 0
+                        endX = width
+                    } else {
+                        startX = width * CGFloat(trimStart / total)
+                        endX = width * CGFloat(min(effectiveTrimEnd, total) / total)
+                    }
                     Capsule()
                         .fill(EditorTheme.cyan.opacity(0.28))
                         .frame(width: max(endX - startX, 2), height: 4)
@@ -131,14 +235,14 @@ struct VideoPlayerView: View {
             }
 
             HStack(spacing: 16) {
-                Text(formatTime(currentTime))
+                Text(formatTime(displayTime))
                     .font(.caption.monospacedDigit().weight(.semibold))
                     .foregroundStyle(.white.opacity(0.9))
                     .frame(width: 44, alignment: .leading)
 
                 Spacer()
 
-                Button { seek(to: max(currentTime - 5, trimStart)) } label: {
+                Button { seek(to: max(currentTime - 5, timelineStart)) } label: {
                     Image(systemName: "gobackward.5")
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(.white)
@@ -154,7 +258,7 @@ struct VideoPlayerView: View {
                 }
                 .buttonStyle(.plain)
 
-                Button { seek(to: min(currentTime + 5, effectiveTrimEnd)) } label: {
+                Button { seek(to: min(currentTime + 5, timelineEnd.isFinite ? timelineEnd : currentTime + 5)) } label: {
                     Image(systemName: "goforward.5")
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(.white)
@@ -204,6 +308,13 @@ struct VideoPlayerView: View {
         .contentShape(Rectangle())
     }
 
+    private var displayTime: Double {
+        if reverseVideo {
+            return max(0, reverseSourceEnd - currentTime)
+        }
+        return currentTime
+    }
+
     private func chip(_ title: String, systemImage: String) -> some View {
         Label(title, systemImage: systemImage)
             .font(.caption.weight(.semibold))
@@ -217,7 +328,25 @@ struct VideoPlayerView: View {
         tearDownPlayer()
         guard let url else { return }
 
-        let item = AVPlayerItem(url: url)
+        let generation = UUID()
+        loadGeneration = generation
+
+        Task { @MainActor in
+            let item: AVPlayerItem
+            if reverseVideo {
+                guard let reversed = await buildReversedPlayerItem(url: url) else { return }
+                guard loadGeneration == generation else { return }
+                item = reversed
+            } else {
+                reverseSourceEnd = 0
+                item = AVPlayerItem(url: url)
+            }
+            guard loadGeneration == generation else { return }
+            attachPlayer(item: item)
+        }
+    }
+
+    private func attachPlayer(item: AVPlayerItem) {
         let newPlayer = AVPlayer(playerItem: item)
         newPlayer.actionAtItemEnd = .pause
         player = newPlayer
@@ -242,12 +371,13 @@ struct VideoPlayerView: View {
         ) { [weak newPlayer] time in
             guard let newPlayer, !isSeeking, !isHandlingBoundary else { return }
             currentTime = time.seconds
-            onTimeUpdate?(time.seconds)
+            reportTime(time.seconds)
             isPlaying = newPlayer.rate > 0
 
             // Only enforce trim once we know a real end time and playback is active.
             guard duration > 0.2, newPlayer.rate > 0 else { return }
-            guard time.seconds >= effectiveTrimEnd - 0.08 else { return }
+            let end = timelineEnd
+            guard end.isFinite, time.seconds >= end - 0.08 else { return }
 
             handleReachedTrimEnd(player: newPlayer)
         }
@@ -263,6 +393,7 @@ struct VideoPlayerView: View {
 
         applyLook()
         applyAudio()
+        syncMusicPlayer()
 
         // Fallback if KVO is delayed
         Task { @MainActor in
@@ -273,6 +404,49 @@ struct VideoPlayerView: View {
         }
     }
 
+    private func buildReversedPlayerItem(url: URL) async -> AVPlayerItem? {
+        let asset = AVURLAsset(url: url)
+        guard let videoTrack = try? await asset.loadTracks(withMediaType: .video).first else {
+            return nil
+        }
+
+        let fullDuration = (try? await asset.load(.duration).seconds) ?? 0
+        let end = min(trimEnd > 0.2 ? trimEnd : fullDuration, fullDuration)
+        let start = max(0, min(trimStart, end - 0.2))
+        guard end - start >= 0.2 else { return nil }
+
+        reverseSourceEnd = end
+
+        let composition = AVMutableComposition()
+        guard let compositionVideoTrack = composition.addMutableTrack(
+            withMediaType: .video,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+        ) else { return nil }
+
+        let range = CMTimeRange(
+            start: CMTime(seconds: start, preferredTimescale: 600),
+            duration: CMTime(seconds: end - start, preferredTimescale: 600)
+        )
+
+        do {
+            try ExportManager.insertReversed(track: videoTrack, into: compositionVideoTrack, timeRange: range)
+            if let preferred = try? await videoTrack.load(.preferredTransform) {
+                compositionVideoTrack.preferredTransform = preferred
+            }
+            if let audioTrack = try? await asset.loadTracks(withMediaType: .audio).first,
+               let compositionAudioTrack = composition.addMutableTrack(
+                withMediaType: .audio,
+                preferredTrackID: kCMPersistentTrackID_Invalid
+               ) {
+                try? ExportManager.insertReversed(track: audioTrack, into: compositionAudioTrack, timeRange: range)
+            }
+        } catch {
+            return nil
+        }
+
+        return AVPlayerItem(asset: composition)
+    }
+
     @MainActor
     private func finishSetupAndPlay(player: AVPlayer, item: AVPlayerItem) async {
         if let loaded = try? await item.asset.load(.duration), loaded.seconds.isFinite {
@@ -281,11 +455,12 @@ struct VideoPlayerView: View {
         applyLook()
         applyAudio()
 
-        let start = max(0, trimStart)
+        let start = timelineStart
         await seekAsync(player: player, to: start)
         player.play()
         player.rate = Float(playbackRate.rawValue)
         isPlaying = player.rate > 0
+        syncMusicPlayback(play: isPlaying)
     }
 
     private func handleReachedTrimEnd(player: AVPlayer) {
@@ -293,7 +468,7 @@ struct VideoPlayerView: View {
         isHandlingBoundary = true
 
         if isLooping {
-            let start = max(0, trimStart)
+            let start = timelineStart
             player.pause()
             player.seek(
                 to: CMTime(seconds: start, preferredTimescale: 600),
@@ -304,36 +479,97 @@ struct VideoPlayerView: View {
                     defer { isHandlingBoundary = false }
                     guard finished, let player else { return }
                     currentTime = start
-                    onTimeUpdate?(start)
+                    reportTime(start)
                     player.play()
                     player.rate = Float(playbackRate.rawValue)
                     isPlaying = true
+                    syncMusicPlayback(play: true)
                 }
             }
         } else {
             player.pause()
+            musicPlayer?.pause()
             isPlaying = false
             isHandlingBoundary = false
+        }
+    }
+
+    private func reportTime(_ playerTime: Double) {
+        if reverseVideo {
+            onTimeUpdate?(max(0, reverseSourceEnd - playerTime))
+        } else {
+            onTimeUpdate?(playerTime)
         }
     }
 
     private func applyLook() {
         guard let item = player?.currentItem else { return }
         if showOriginal {
-            FilterManager.applyLook(filter: .none, adjustments: .default, to: item)
+            FilterManager.applyLook(filter: .none, adjustments: .default, intensity: 1, to: item)
         } else {
-            FilterManager.applyLook(filter: selectedFilter, adjustments: adjustments, to: item)
+            FilterManager.applyLook(
+                filter: selectedFilter,
+                adjustments: adjustments,
+                intensity: filterIntensity,
+                to: item
+            )
         }
     }
 
     private func applyAudio() {
         player?.isMuted = isMuted
         player?.volume = volume
+        applyMusicAudio()
+    }
+
+    private func applyMusicAudio() {
+        musicPlayer?.volume = max(0, min(musicVolume, 1))
+        // Keep bed quiet while reverse preview rebuilds the timeline.
+        musicPlayer?.isMuted = reverseVideo || musicURL == nil
+    }
+
+    private func syncMusicPlayer() {
+        musicPlayer?.pause()
+        musicPlayer = nil
+        guard let musicURL, !reverseVideo else { return }
+        let item = AVPlayerItem(url: musicURL)
+        let bed = AVPlayer(playerItem: item)
+        bed.volume = max(0, min(musicVolume, 1))
+        musicPlayer = bed
+        seekMusic(to: max(currentTime - trimStart, 0), play: isPlaying)
+    }
+
+    private func seekMusic(to offset: Double, play: Bool) {
+        guard let musicPlayer, !reverseVideo else { return }
+        let time = CMTime(seconds: max(0, offset), preferredTimescale: 600)
+        musicPlayer.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak musicPlayer] _ in
+            DispatchQueue.main.async {
+                guard let musicPlayer else { return }
+                if play {
+                    musicPlayer.play()
+                    musicPlayer.rate = Float(playbackRate.rawValue)
+                } else {
+                    musicPlayer.pause()
+                }
+            }
+        }
+    }
+
+    private func syncMusicPlayback(play: Bool) {
+        guard musicPlayer != nil, !reverseVideo else {
+            musicPlayer?.pause()
+            return
+        }
+        let offset = reverseVideo ? 0 : max(currentTime - trimStart, 0)
+        seekMusic(to: offset, play: play)
     }
 
     private func applyRateIfPlaying() {
         if let player, player.rate > 0 {
             player.rate = Float(playbackRate.rawValue)
+            if let musicPlayer, musicPlayer.rate > 0 {
+                musicPlayer.rate = Float(playbackRate.rawValue)
+            }
         }
     }
 
@@ -341,14 +577,17 @@ struct VideoPlayerView: View {
         guard let player else { return }
         if player.rate > 0 {
             player.pause()
+            musicPlayer?.pause()
             isPlaying = false
         } else {
-            if duration > 0.2, currentTime < trimStart || currentTime >= effectiveTrimEnd - 0.05 {
-                seek(to: trimStart)
+            let end = timelineEnd
+            if duration > 0.2, currentTime < timelineStart || (end.isFinite && currentTime >= end - 0.05) {
+                seek(to: timelineStart)
             }
             player.play()
             player.rate = Float(playbackRate.rawValue)
             isPlaying = true
+            syncMusicPlayback(play: true)
         }
     }
 
@@ -359,7 +598,8 @@ struct VideoPlayerView: View {
         let time = CMTime(seconds: clamped, preferredTimescale: 600)
         player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
         currentTime = clamped
-        onTimeUpdate?(clamped)
+        reportTime(clamped)
+        syncMusicPlayback(play: isPlaying)
     }
 
     private func seekAsync(player: AVPlayer, to seconds: Double) async {
@@ -370,7 +610,7 @@ struct VideoPlayerView: View {
             }
         }
         currentTime = max(0, seconds)
-        onTimeUpdate?(max(0, seconds))
+        reportTime(max(0, seconds))
     }
 
     private func tearDownPlayer() {
@@ -386,8 +626,23 @@ struct VideoPlayerView: View {
         endObserver = nil
         player?.pause()
         player = nil
+        musicPlayer?.pause()
+        musicPlayer = nil
         isPlaying = false
         isHandlingBoundary = false
+    }
+
+    private func fittedRect(ratio: CGFloat, in size: CGSize) -> CGRect {
+        let canvasRatio = size.width / max(size.height, 1)
+        if canvasRatio > ratio {
+            let height = size.height
+            let width = height * ratio
+            return CGRect(x: (size.width - width) / 2, y: 0, width: width, height: height)
+        } else {
+            let width = size.width
+            let height = width / ratio
+            return CGRect(x: 0, y: (size.height - height) / 2, width: width, height: height)
+        }
     }
 
     private func formatTime(_ seconds: Double) -> String {

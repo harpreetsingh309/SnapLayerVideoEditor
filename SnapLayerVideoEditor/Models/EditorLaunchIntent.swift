@@ -57,3 +57,8 @@ enum EditorLaunchIntent: String, CaseIterable, Identifiable, Hashable {
         self == .editVideo
     }
 }
+
+enum EditorRoute: Hashable {
+    case launch(EditorLaunchIntent)
+    case project(UUID)
+}

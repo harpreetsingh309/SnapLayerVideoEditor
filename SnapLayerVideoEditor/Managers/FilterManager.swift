@@ -68,59 +68,60 @@ enum FilterManager {
     private static let context = CIContext(options: nil)
     private static var thumbnailCache: [VideoFilter: UIImage] = [:]
 
-    static func applyFilter(_ filter: VideoFilter, to inputCIImage: CIImage) -> CIImage {
+    static func applyFilter(_ filter: VideoFilter, to inputCIImage: CIImage, intensity: Double = 1) -> CIImage {
+        let filtered: CIImage
         switch filter {
         case .none:
             return inputCIImage
         case .noir:
             let f = CIFilter.photoEffectNoir()
             f.inputImage = inputCIImage
-            return f.outputImage ?? inputCIImage
+            filtered = f.outputImage ?? inputCIImage
         case .chrome:
             let f = CIFilter.photoEffectChrome()
             f.inputImage = inputCIImage
-            return f.outputImage ?? inputCIImage
+            filtered = f.outputImage ?? inputCIImage
         case .vintage:
             let f = CIFilter.photoEffectTransfer()
             f.inputImage = inputCIImage
-            return f.outputImage ?? inputCIImage
+            filtered = f.outputImage ?? inputCIImage
         case .warm:
             let f = CIFilter.temperatureAndTint()
             f.inputImage = inputCIImage
             f.neutral = CIVector(x: 6500, y: 0)
             f.targetNeutral = CIVector(x: 5200, y: 20)
-            return f.outputImage ?? inputCIImage
+            filtered = f.outputImage ?? inputCIImage
         case .vivid:
             let f = CIFilter.vibrance()
             f.inputImage = inputCIImage
             f.amount = 0.85
-            return f.outputImage ?? inputCIImage
+            filtered = f.outputImage ?? inputCIImage
         case .cool:
             let f = CIFilter.temperatureAndTint()
             f.inputImage = inputCIImage
             f.neutral = CIVector(x: 6500, y: 0)
             f.targetNeutral = CIVector(x: 7800, y: -20)
-            return f.outputImage ?? inputCIImage
+            filtered = f.outputImage ?? inputCIImage
         case .mono:
             let f = CIFilter.photoEffectMono()
             f.inputImage = inputCIImage
-            return f.outputImage ?? inputCIImage
+            filtered = f.outputImage ?? inputCIImage
         case .fade:
             let f = CIFilter.photoEffectFade()
             f.inputImage = inputCIImage
-            return f.outputImage ?? inputCIImage
+            filtered = f.outputImage ?? inputCIImage
         case .dramatic:
             let contrast = CIFilter.colorControls()
             contrast.inputImage = inputCIImage
             contrast.contrast = 1.25
             contrast.saturation = 1.15
             contrast.brightness = -0.02
-            return contrast.outputImage ?? inputCIImage
+            filtered = contrast.outputImage ?? inputCIImage
         case .sepia:
             let f = CIFilter.sepiaTone()
             f.inputImage = inputCIImage
             f.intensity = 0.75
-            return f.outputImage ?? inputCIImage
+            filtered = f.outputImage ?? inputCIImage
         case .soft:
             let controls = CIFilter.colorControls()
             controls.inputImage = inputCIImage
@@ -132,13 +133,13 @@ enum FilterManager {
             bloom.inputImage = softened
             bloom.intensity = 0.35
             bloom.radius = 6
-            return bloom.outputImage?.cropped(to: inputCIImage.extent) ?? softened
+            filtered = bloom.outputImage?.cropped(to: inputCIImage.extent) ?? softened
         case .bloom:
             let f = CIFilter.bloom()
             f.inputImage = inputCIImage
             f.intensity = 0.7
             f.radius = 10
-            return f.outputImage?.cropped(to: inputCIImage.extent) ?? inputCIImage
+            filtered = f.outputImage?.cropped(to: inputCIImage.extent) ?? inputCIImage
         case .haze:
             let f = CIFilter.highlightShadowAdjust()
             f.inputImage = inputCIImage
@@ -149,7 +150,7 @@ enum FilterManager {
             controls.inputImage = hazed
             controls.saturation = 0.85
             controls.brightness = 0.03
-            return controls.outputImage ?? hazed
+            filtered = controls.outputImage ?? hazed
         case .punch:
             let vibrance = CIFilter.vibrance()
             vibrance.inputImage = inputCIImage
@@ -159,62 +160,82 @@ enum FilterManager {
             controls.inputImage = punched
             controls.contrast = 1.2
             controls.saturation = 1.2
-            return controls.outputImage ?? punched
+            filtered = controls.outputImage ?? punched
         }
+        return blend(original: inputCIImage, filtered: filtered, intensity: intensity)
     }
 
     static func process(
         filter: VideoFilter,
         adjustments: ColorAdjustments,
-        image: CIImage
+        image: CIImage,
+        intensity: Double = 1
     ) -> CIImage {
-        var output = applyFilter(filter, to: image)
-        guard !adjustments.isIdentity else { return output }
+        var output = applyFilter(filter, to: image, intensity: 1)
+        if !adjustments.isIdentity {
+            let controls = CIFilter.colorControls()
+            controls.inputImage = output
+            controls.brightness = Float(adjustments.brightness)
+            controls.contrast = Float(adjustments.contrast)
+            controls.saturation = Float(adjustments.saturation)
+            output = controls.outputImage ?? output
 
-        let controls = CIFilter.colorControls()
-        controls.inputImage = output
-        controls.brightness = Float(adjustments.brightness)
-        controls.contrast = Float(adjustments.contrast)
-        controls.saturation = Float(adjustments.saturation)
-        output = controls.outputImage ?? output
+            if abs(adjustments.warmth) > 0.001 {
+                let temp = CIFilter.temperatureAndTint()
+                temp.inputImage = output
+                temp.neutral = CIVector(x: 6500, y: 0)
+                let target = 6500 - adjustments.warmth * 1800
+                temp.targetNeutral = CIVector(x: CGFloat(target), y: CGFloat(adjustments.warmth * 20))
+                output = temp.outputImage ?? output
+            }
 
-        if abs(adjustments.warmth) > 0.001 {
-            let temp = CIFilter.temperatureAndTint()
-            temp.inputImage = output
-            temp.neutral = CIVector(x: 6500, y: 0)
-            let target = 6500 - adjustments.warmth * 1800
-            temp.targetNeutral = CIVector(x: CGFloat(target), y: CGFloat(adjustments.warmth * 20))
-            output = temp.outputImage ?? output
+            if adjustments.vignette > 0.001 {
+                let vignette = CIFilter.vignette()
+                vignette.inputImage = output
+                vignette.intensity = Float(adjustments.vignette * 1.4)
+                vignette.radius = Float(1.2 + adjustments.vignette)
+                output = vignette.outputImage?.cropped(to: image.extent) ?? output
+            }
         }
-
-        if adjustments.vignette > 0.001 {
-            let vignette = CIFilter.vignette()
-            vignette.inputImage = output
-            vignette.intensity = Float(adjustments.vignette * 1.4)
-            vignette.radius = Float(1.2 + adjustments.vignette)
-            output = vignette.outputImage?.cropped(to: image.extent) ?? output
-        }
-
-        return output
+        return blend(original: image, filtered: output, intensity: intensity)
     }
 
     static func applyLook(
         filter: VideoFilter,
         adjustments: ColorAdjustments,
+        intensity: Double = 1,
         to playerItem: AVPlayerItem
     ) {
-        guard filter != .none || !adjustments.isIdentity else {
+        let clamped = min(max(intensity, 0), 1)
+        guard filter != .none || !adjustments.isIdentity, clamped > 0.001 else {
             playerItem.videoComposition = nil
             return
         }
 
         let composition = AVVideoComposition(asset: playerItem.asset) { request in
             let source = request.sourceImage.clampedToExtent()
-            let filtered = process(filter: filter, adjustments: adjustments, image: source)
-                .cropped(to: request.sourceImage.extent)
+            let filtered = process(
+                filter: filter,
+                adjustments: adjustments,
+                image: source,
+                intensity: clamped
+            )
+            .cropped(to: request.sourceImage.extent)
             request.finish(with: filtered, context: nil)
         }
         playerItem.videoComposition = composition
+    }
+
+    /// `output = original * (1 - i) + filtered * i`
+    private static func blend(original: CIImage, filtered: CIImage, intensity: Double) -> CIImage {
+        let i = min(max(intensity, 0), 1)
+        if i >= 0.999 { return filtered }
+        if i <= 0.001 { return original }
+        let dissolve = CIFilter.dissolveTransition()
+        dissolve.inputImage = original
+        dissolve.targetImage = filtered
+        dissolve.time = Float(i)
+        return dissolve.outputImage?.cropped(to: original.extent) ?? filtered
     }
 
     static func thumbnail(for filter: VideoFilter, size: CGSize = CGSize(width: 96, height: 96)) -> UIImage {

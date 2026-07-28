@@ -8,21 +8,34 @@ struct RootView: View {
     var body: some View {
         ZStack {
             NavigationStack(path: $path) {
-                HomeView(creditManager: creditManager) { intent in
-                    path.append(intent)
-                }
+                HomeView(
+                    creditManager: creditManager,
+                    onStart: { intent in
+                        path.append(EditorRoute.launch(intent))
+                    },
+                    onOpenProject: { id in
+                        path.append(EditorRoute.project(id))
+                    }
+                )
                 .toolbar(.hidden, for: .navigationBar)
-                .navigationDestination(for: EditorLaunchIntent.self) { intent in
-                    MainEditorView(
-                        creditManager: creditManager,
-                        initialTool: intent.initialTool,
-                        onClose: {
-                            if !path.isEmpty {
-                                path.removeLast()
-                            }
-                        }
-                    )
-                    .toolbar(.hidden, for: .navigationBar)
+                .navigationDestination(for: EditorRoute.self) { route in
+                    switch route {
+                    case .launch(let intent):
+                        MainEditorView(
+                            creditManager: creditManager,
+                            initialTool: intent.initialTool,
+                            onClose: popEditor
+                        )
+                        .toolbar(.hidden, for: .navigationBar)
+                    case .project(let id):
+                        MainEditorView(
+                            creditManager: creditManager,
+                            initialTool: .filters,
+                            projectSnapshot: try? ProjectStore.load(id: id),
+                            onClose: popEditor
+                        )
+                        .toolbar(.hidden, for: .navigationBar)
+                    }
                 }
             }
 
@@ -37,5 +50,11 @@ struct RootView: View {
             }
         }
         .animation(.easeInOut(duration: 0.45), value: showOnboarding)
+    }
+
+    private func popEditor() {
+        if !path.isEmpty {
+            path.removeLast()
+        }
     }
 }

@@ -23,15 +23,26 @@ final class VideoPickerManager {
                 errorMessage = "Could not load the selected video."
                 return
             }
-            videoURL = movie.url
-            let asset = AVURLAsset(url: movie.url)
-            if let loaded = try? await asset.load(.duration), loaded.seconds.isFinite {
-                duration = loaded.seconds
-            } else {
-                duration = 0
-            }
+            await applyVideoURL(movie.url)
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    func loadVideo(url: URL) async {
+        isLoading = true
+        errorMessage = nil
+        defer { isLoading = false }
+        await applyVideoURL(url)
+    }
+
+    private func applyVideoURL(_ url: URL) async {
+        videoURL = url
+        let asset = AVURLAsset(url: url)
+        if let loaded = try? await asset.load(.duration), loaded.seconds.isFinite {
+            duration = loaded.seconds
+        } else {
+            duration = 0
         }
     }
 }

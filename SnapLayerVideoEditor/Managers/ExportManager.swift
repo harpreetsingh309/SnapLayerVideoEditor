@@ -26,12 +26,37 @@ enum ExportError: LocalizedError {
     }
 }
 
+/// Holds the active `AVAssetExportSession` so the UI can cancel mid-export.
+@MainActor
+final class ExportSessionController {
+    private weak var session: AVAssetExportSession?
+    private(set) var isCancelled = false
+
+    func attach(_ session: AVAssetExportSession) {
+        self.session = session
+        if isCancelled {
+            session.cancelExport()
+        }
+    }
+
+    func cancel() {
+        isCancelled = true
+        session?.cancelExport()
+    }
+
+    func reset() {
+        isCancelled = false
+        session = nil
+    }
+}
+
 enum ExportManager {
     static func exportVideo(
         assetURL: URL,
         overlays: [OverlayItem],
         filter: VideoFilter,
         adjustments: ColorAdjustments = .default,
+        filterIntensity: Double = 1,
         trimStart: Double = 0,
         trimEnd: Double? = nil,
         mirrorVideo: Bool = false,
@@ -42,11 +67,16 @@ enum ExportManager {
         playbackRate: Double = 1.0,
         isMuted: Bool = false,
         volume: Float = 1.0,
+        musicURL: URL? = nil,
+        musicVolume: Float = 0.8,
         quality: ExportQuality = .high,
         creditManager: CreditManager,
         canvasSize: CGSize,
+        exportController: ExportSessionController? = nil,
         progress: (@Sendable (Double) -> Void)? = nil
     ) async throws -> URL {
+        await MainActor.run { exportController?.reset() }
+
         guard creditManager.consumeCredit() else {
             throw ExportError.noCreditsRemaining
         }
@@ -57,6 +87,7 @@ enum ExportManager {
         let start = max(0, min(trimStart, end - 0.2))
         guard end - start >= 0.2 else { throw ExportError.invalidTrim }
 
+        let intensity = min(max(filterIntensity, 0), 1)
         let needsProcess = filter != .none || !adjustments.isIdentity
         let sourceURL: URL
         if needsProcess {
@@ -64,9 +95,11 @@ enum ExportManager {
                 assetURL: assetURL,
                 filter: filter,
                 adjustments: adjustments,
+                intensity: intensity,
                 trimStart: start,
                 trimEnd: end,
                 quality: quality,
+                exportController: exportController,
                 progress: { value in progress?(value * 0.45) }
             )
         } else if abs(start) > 0.01 || abs(end - fullDuration) > 0.01 {
@@ -75,10 +108,15 @@ enum ExportManager {
                 trimStart: start,
                 trimEnd: end,
                 quality: quality,
+                exportController: exportController,
                 progress: { value in progress?(value * 0.45) }
             )
         } else {
             sourceURL = assetURL
+        }
+
+        if await MainActor.run(body: { exportController?.isCancelled == true }) {
+            throw ExportError.exportCancelled
         }
 
         let burnedURL = try await burnOverlays(
@@ -94,7 +132,10 @@ enum ExportManager {
             playbackRate: playbackRate,
             isMuted: isMuted,
             volume: volume,
+            musicURL: musicURL,
+            musicVolume: musicVolume,
             quality: quality,
+            exportController: exportController,
             progress: { value in
                 let base: Double = (needsProcess || abs(start) > 0.01 || abs(end - fullDuration) > 0.01) ? 0.45 : 0
                 let span = 1 - base
@@ -113,9 +154,11 @@ enum ExportManager {
         assetURL: URL,
         filter: VideoFilter,
         adjustments: ColorAdjustments,
+        intensity: Double,
         trimStart: Double,
         trimEnd: Double,
         quality: ExportQuality,
+        exportController: ExportSessionController?,
         progress: (@Sendable (Double) -> Void)?
     ) async throws -> URL {
         let asset = AVURLAsset(url: assetURL)
@@ -147,8 +190,13 @@ enum ExportManager {
 
         let videoComposition = AVVideoComposition(asset: composition) { request in
             let source = request.sourceImage.clampedToExtent()
-            let filtered = FilterManager.process(filter: filter, adjustments: adjustments, image: source)
-                .cropped(to: request.sourceImage.extent)
+            let filtered = FilterManager.process(
+                filter: filter,
+                adjustments: adjustments,
+                image: source,
+                intensity: intensity
+            )
+            .cropped(to: request.sourceImage.extent)
             request.finish(with: filtered, context: nil)
         }
 
@@ -156,6 +204,7 @@ enum ExportManager {
             asset: composition,
             videoComposition: videoComposition,
             quality: quality,
+            exportController: exportController,
             progress: progress
         )
     }
@@ -165,6 +214,7 @@ enum ExportManager {
         trimStart: Double,
         trimEnd: Double,
         quality: ExportQuality,
+        exportController: ExportSessionController?,
         progress: (@Sendable (Double) -> Void)?
     ) async throws -> URL {
         let asset = AVURLAsset(url: assetURL)
@@ -190,7 +240,13 @@ enum ExportManager {
             try? compositionAudioTrack.insertTimeRange(timeRange, of: audioTrack, at: .zero)
         }
 
-        return try await exportSession(asset: composition, videoComposition: nil, quality: quality, progress: progress)
+        return try await exportSession(
+            asset: composition,
+            videoComposition: nil,
+            quality: quality,
+            exportController: exportController,
+            progress: progress
+        )
     }
 
     // MARK: - Overlay burn-in
@@ -208,7 +264,10 @@ enum ExportManager {
         playbackRate: Double,
         isMuted: Bool,
         volume: Float,
+        musicURL: URL?,
+        musicVolume: Float,
         quality: ExportQuality,
+        exportController: ExportSessionController?,
         progress: (@Sendable (Double) -> Void)?
     ) async throws -> URL {
         let asset = AVURLAsset(url: assetURL)
@@ -261,6 +320,16 @@ enum ExportManager {
         }
 
         let outputDuration = composition.duration
+
+        var musicCompositionTrack: AVMutableCompositionTrack?
+        if let musicURL {
+            musicCompositionTrack = try await insertLoopedMusic(
+                from: musicURL,
+                into: composition,
+                duration: outputDuration
+            )
+        }
+
         let oriented = orientedTransform(
             preferred: preferredTransform,
             uprightSize: uprightSize,
@@ -331,9 +400,11 @@ enum ExportManager {
         )
 
         let audioMix = makeAudioMix(
-            track: compositionAudioTrack,
+            videoTrack: compositionAudioTrack,
             isMuted: isMuted,
-            volume: volume
+            volume: volume,
+            musicTrack: musicCompositionTrack,
+            musicVolume: musicVolume
         )
 
         return try await exportSession(
@@ -341,11 +412,45 @@ enum ExportManager {
             videoComposition: videoComposition,
             audioMix: audioMix,
             quality: quality,
+            exportController: exportController,
             progress: progress
         )
     }
 
-    private static func insertReversed(
+    private static func insertLoopedMusic(
+        from musicURL: URL,
+        into composition: AVMutableComposition,
+        duration: CMTime
+    ) async throws -> AVMutableCompositionTrack? {
+        let musicAsset = AVURLAsset(url: musicURL)
+        guard let musicTrack = try await musicAsset.loadTracks(withMediaType: .audio).first else {
+            return nil
+        }
+        guard let compositionMusic = composition.addMutableTrack(
+            withMediaType: .audio,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+        ) else { return nil }
+
+        let musicDuration = try await musicAsset.load(.duration)
+        let loopDuration = CMTime(
+            seconds: max(musicDuration.seconds, 0.05),
+            preferredTimescale: 600
+        )
+        guard loopDuration.seconds > 0.05 else { return nil }
+
+        var cursor = CMTime.zero
+        while CMTimeCompare(cursor, duration) < 0 {
+            let remaining = CMTimeSubtract(duration, cursor)
+            let slice = CMTimeMinimum(loopDuration, remaining)
+            guard slice.seconds > 0.001 else { break }
+            let range = CMTimeRange(start: .zero, duration: slice)
+            try compositionMusic.insertTimeRange(range, of: musicTrack, at: cursor)
+            cursor = CMTimeAdd(cursor, slice)
+        }
+        return compositionMusic
+    }
+
+    static func insertReversed(
         track: AVAssetTrack,
         into compositionTrack: AVMutableCompositionTrack,
         timeRange: CMTimeRange
@@ -399,20 +504,23 @@ enum ExportManager {
             return
         }
 
+        let window = max(visibleEnd - visibleStart, 0.05)
+        let fadeDuration = min(0.25, window / 4)
+
         layer.opacity = 0
         let show = CABasicAnimation(keyPath: "opacity")
         show.fromValue = 0
         show.toValue = Float(item.opacity)
         show.beginTime = AVCoreAnimationBeginTimeAtZero + visibleStart
-        show.duration = 0.01
+        show.duration = fadeDuration
         show.fillMode = .forwards
         show.isRemovedOnCompletion = false
 
         let hide = CABasicAnimation(keyPath: "opacity")
         hide.fromValue = Float(item.opacity)
         hide.toValue = 0
-        hide.beginTime = AVCoreAnimationBeginTimeAtZero + visibleEnd
-        hide.duration = 0.01
+        hide.beginTime = AVCoreAnimationBeginTimeAtZero + max(visibleEnd - fadeDuration, visibleStart)
+        hide.duration = fadeDuration
         hide.fillMode = .forwards
         hide.isRemovedOnCompletion = false
 
@@ -506,16 +614,30 @@ enum ExportManager {
     }
 
     private static func makeAudioMix(
-        track: AVMutableCompositionTrack?,
+        videoTrack: AVMutableCompositionTrack?,
         isMuted: Bool,
-        volume: Float
+        volume: Float,
+        musicTrack: AVMutableCompositionTrack?,
+        musicVolume: Float
     ) -> AVAudioMix? {
-        guard let track else { return nil }
-        let params = AVMutableAudioMixInputParameters(track: track)
-        let level = isMuted ? 0 : max(0, min(volume, 1))
-        params.setVolume(level, at: .zero)
+        var params: [AVAudioMixInputParameters] = []
+
+        if let videoTrack {
+            let videoParams = AVMutableAudioMixInputParameters(track: videoTrack)
+            let level = isMuted ? 0 : max(0, min(volume, 1))
+            videoParams.setVolume(level, at: .zero)
+            params.append(videoParams)
+        }
+
+        if let musicTrack {
+            let musicParams = AVMutableAudioMixInputParameters(track: musicTrack)
+            musicParams.setVolume(max(0, min(musicVolume, 1)), at: .zero)
+            params.append(musicParams)
+        }
+
+        guard !params.isEmpty else { return nil }
         let mix = AVMutableAudioMix()
-        mix.inputParameters = [params]
+        mix.inputParameters = params
         return mix
     }
 
@@ -656,6 +778,7 @@ enum ExportManager {
         videoComposition: AVVideoComposition?,
         audioMix: AVAudioMix? = nil,
         quality: ExportQuality,
+        exportController: ExportSessionController? = nil,
         progress: (@Sendable (Double) -> Void)?
     ) async throws -> URL {
         let outputURL = FileManager.default.temporaryDirectory
@@ -669,6 +792,7 @@ enum ExportManager {
         exportSession.outputFileType = .mp4
         exportSession.videoComposition = videoComposition
         exportSession.audioMix = audioMix
+        await MainActor.run { exportController?.attach(exportSession) }
         try await runExport(exportSession, progress: progress)
         return outputURL
     }

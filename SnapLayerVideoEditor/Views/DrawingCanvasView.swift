@@ -6,7 +6,7 @@ struct DrawingCanvasView: View {
     var onComplete: (UIImage) -> Void
     var onCancel: () -> Void
 
-    @State private var strokes: [[CGPoint]] = []
+    @State private var strokes: [(color: Color, points: [CGPoint])] = []
     @State private var currentStroke: [CGPoint] = []
     @State private var inkColor: Color = EditorTheme.cyan
     @State private var lineWidth: CGFloat = 6
@@ -36,10 +36,19 @@ struct DrawingCanvasView: View {
                             }
 
                             Canvas { context, _ in
-                                for stroke in strokes + (currentStroke.isEmpty ? [] : [currentStroke]) {
-                                    guard stroke.count > 1 else { continue }
+                                for stroke in strokes {
+                                    guard stroke.points.count > 1 else { continue }
                                     var path = Path()
-                                    path.addLines(stroke)
+                                    path.addLines(stroke.points)
+                                    context.stroke(
+                                        path,
+                                        with: .color(stroke.color),
+                                        style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round)
+                                    )
+                                }
+                                if currentStroke.count > 1 {
+                                    var path = Path()
+                                    path.addLines(currentStroke)
                                     context.stroke(
                                         path,
                                         with: .color(inkColor),
@@ -54,7 +63,7 @@ struct DrawingCanvasView: View {
                                     }
                                     .onEnded { _ in
                                         if !currentStroke.isEmpty {
-                                            strokes.append(currentStroke)
+                                            strokes.append((color: inkColor, points: currentStroke))
                                             currentStroke = []
                                         }
                                     }
@@ -143,17 +152,15 @@ struct DrawingCanvasView: View {
             let scaleY = size.height / max(canvasSize.height, 1)
             let strokeScale = (scaleX + scaleY) / 2
 
-            let uiColor = UIColor(inkColor)
-            uiColor.setStroke()
-
             for stroke in strokes {
-                guard let first = stroke.first else { continue }
+                guard let first = stroke.points.first else { continue }
+                UIColor(stroke.color).setStroke()
                 let path = UIBezierPath()
                 path.lineCapStyle = .round
                 path.lineJoinStyle = .round
                 path.lineWidth = lineWidth * strokeScale
                 path.move(to: CGPoint(x: first.x * scaleX, y: first.y * scaleY))
-                for point in stroke.dropFirst() {
+                for point in stroke.points.dropFirst() {
                     path.addLine(to: CGPoint(x: point.x * scaleX, y: point.y * scaleY))
                 }
                 path.stroke()
