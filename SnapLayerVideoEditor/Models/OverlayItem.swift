@@ -164,6 +164,29 @@ struct OverlayItem: Identifiable, Equatable {
         return true
     }
 
+    /// Soft fade multiplier matching `ExportManager.applyVisibility` (~0.25s ramps).
+    func visibilityOpacity(at time: Double, fadeWindow: Double = 0.25) -> Double {
+        guard visibleStart != nil || visibleEnd != nil else { return 1 }
+
+        let start = visibleStart ?? (-.greatestFiniteMagnitude)
+        let end = visibleEnd ?? .greatestFiniteMagnitude
+        guard end > start else { return 0 }
+
+        let window = max(end - start, 0.05)
+        let fade = min(max(fadeWindow, 0.01), window / 4)
+
+        if time < start || time > end { return 0 }
+
+        var opacity = 1.0
+        if time < start + fade {
+            opacity = min(opacity, max(0, (time - start) / fade))
+        }
+        if time > end - fade {
+            opacity = min(opacity, max(0, (end - time) / fade))
+        }
+        return opacity
+    }
+
     func duplicated(offset: Bool = true) -> OverlayItem {
         OverlayItem(
             type: type,

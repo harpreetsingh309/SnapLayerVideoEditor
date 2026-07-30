@@ -5,6 +5,7 @@ import UIKit
 /// Lightweight in-memory editor checkpoint used for save / reopen.
 struct EditorProjectSnapshot: Identifiable, Equatable {
     var id: UUID
+    var title: String
     var updatedAt: Date
     var videoURL: URL
     var overlays: [OverlayItem]
@@ -24,6 +25,13 @@ struct EditorProjectSnapshot: Identifiable, Equatable {
     var exportQuality: ExportQuality
     var musicURL: URL?
     var musicVolume: Float
+
+    static func defaultTitle(for date: Date = Date()) -> String {
+        let formatter = DateFormatter()
+        formatter.dateStyle = .medium
+        formatter.timeStyle = .short
+        return "Edit · \(formatter.string(from: date))"
+    }
 }
 
 // MARK: - Codable persistence DTOs
@@ -186,6 +194,7 @@ struct PersistedOverlay: Codable, Equatable {
 
 struct PersistedProject: Codable, Equatable {
     var id: UUID
+    var title: String?
     var updatedAt: Date
     var videoBookmark: Data
     var musicBookmark: Data?
@@ -209,5 +218,6 @@ struct PersistedProject: Codable, Equatable {
 
 struct ProjectSummary: Identifiable, Equatable {
     var id: UUID
+    var title: String
     var updatedAt: Date
 }

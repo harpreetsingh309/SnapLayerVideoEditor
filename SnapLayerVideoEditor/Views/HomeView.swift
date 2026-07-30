@@ -8,7 +8,7 @@ struct HomeView: View {
     @State private var appeared = false
     @State private var glowPulse = false
     @State private var showPaywall = false
-    @State private var latestProject: ProjectSummary?
+    @State private var projects: [ProjectSummary] = []
 
     private let secondaryIntents = EditorLaunchIntent.allCases.filter { !$0.isPrimary }
 
@@ -26,15 +26,15 @@ struct HomeView: View {
                         .padding(.horizontal, 24)
                         .padding(.top, 28)
 
-                    if let latestProject {
-                        continueProjectButton(latestProject)
+                    if !projects.isEmpty {
+                        projectsSection
                             .padding(.horizontal, 24)
                             .padding(.top, 20)
                     }
 
                     primaryCTA
                         .padding(.horizontal, 24)
-                        .padding(.top, latestProject == nil ? 28 : 14)
+                        .padding(.top, projects.isEmpty ? 28 : 14)
 
                     Text("Or start with")
                         .font(.caption.weight(.bold))
@@ -72,7 +72,7 @@ struct HomeView: View {
         }
         .onAppear {
             creditManager.checkAndResetCredits()
-            latestProject = ProjectStore.list().first
+            refreshProjects()
             withAnimation(.easeOut(duration: 0.65)) {
                 appeared = true
             }
@@ -80,6 +80,10 @@ struct HomeView: View {
                 glowPulse = true
             }
         }
+    }
+
+    private func refreshProjects() {
+        projects = ProjectStore.list()
     }
 
     private var background: some View {
@@ -175,6 +179,91 @@ struct HomeView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var projectsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Projects")
+                .font(.caption.weight(.bold))
+                .tracking(0.6)
+                .foregroundStyle(.white.opacity(0.45))
+
+            ForEach(projects) { project in
+                projectRow(project)
+            }
+        }
+        .opacity(appeared ? 1 : 0)
+    }
+
+    private func projectRow(_ project: ProjectSummary) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                onOpenProject(project.id)
+            } label: {
+                HStack(spacing: 14) {
+                    Image(systemName: "film.stack.fill")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(EditorTheme.cyan)
+                        .frame(width: 40, height: 40)
+                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(project.title)
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                        Text(relativeDate(project.updatedAt))
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+
+                    Spacer(minLength: 8)
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(.white.opacity(0.35))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+            }
+            .buttonStyle(.plain)
+
+            Button(role: .destructive) {
+                deleteProject(project.id)
+            } label: {
+                Image(systemName: "trash")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(EditorTheme.coral)
+                    .frame(width: 40, height: 40)
+                    .background(Color.white.opacity(0.06), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Delete project")
+        }
+        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+        }
+        .contextMenu {
+            Button(role: .destructive) {
+                deleteProject(project.id)
+            } label: {
+                Label("Delete", systemImage: "trash")
+            }
+        }
+        .accessibilityHint("Opens saved project")
+    }
+
+    private func relativeDate(_ date: Date) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        return formatter.localizedString(for: date, relativeTo: Date())
+    }
+
+    private func deleteProject(_ id: UUID) {
+        try? ProjectStore.delete(id: id)
+        refreshProjects()
+    }
+
     private var primaryCTA: some View {
         Button {
             onStart(.editVideo)
@@ -202,38 +291,6 @@ struct HomeView: View {
         .opacity(appeared ? 1 : 0)
         .scaleEffect(appeared ? 1 : 0.96)
         .accessibilityHint("Opens the full video editor")
-    }
-
-    private func continueProjectButton(_ project: ProjectSummary) -> some View {
-        Button {
-            onOpenProject(project.id)
-        } label: {
-            HStack(spacing: 14) {
-                Image(systemName: "arrow.clockwise.circle.fill")
-                    .font(.title2.weight(.semibold))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Continue Project")
-                        .font(.headline.weight(.bold))
-                    Text("Reopen your last saved edit · \(project.updatedAt.formatted(date: .abbreviated, time: .shortened))")
-                        .font(.caption)
-                        .opacity(0.75)
-                }
-                Spacer(minLength: 8)
-                Image(systemName: "folder.fill")
-                    .font(.body.weight(.bold))
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 18)
-            .padding(.vertical, 16)
-            .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(EditorTheme.cyan.opacity(0.45), lineWidth: 1)
-            }
-        }
-        .buttonStyle(.plain)
-        .opacity(appeared ? 1 : 0)
-        .accessibilityHint("Opens the most recently saved project")
     }
 
     private func intentTile(_ intent: EditorLaunchIntent) -> some View {

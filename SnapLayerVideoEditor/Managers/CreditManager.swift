@@ -50,6 +50,19 @@ final class CreditManager {
         return true
     }
 
+    /// True when an export may proceed (does not debit).
+    func hasAvailableCredit() -> Bool {
+        checkAndResetCredits()
+        return hasUnlimitedPro || remainingCredits > 0
+    }
+
+    /// Restore one credit after a failed/cancelled export that already consumed.
+    func refundCredit() {
+        checkAndResetCredits()
+        if hasUnlimitedPro { return }
+        remainingCredits += 1
+    }
+
     func addCredits(_ amount: Int) {
         checkAndResetCredits()
         remainingCredits += amount

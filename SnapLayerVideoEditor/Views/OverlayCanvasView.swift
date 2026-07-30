@@ -34,11 +34,13 @@ struct OverlayCanvasView: View {
                 }
 
                 ForEach($overlays) { $item in
-                    let visible = item.isVisible(at: playbackTime) || selectedOverlayID == item.id
+                    let isSelected = selectedOverlayID == item.id
+                    let fadeOpacity = isSelected ? 1.0 : item.visibilityOpacity(at: playbackTime)
                     OverlayItemView(
                         item: $item,
                         canvasSize: geo.size,
-                        isSelected: selectedOverlayID == item.id,
+                        isSelected: isSelected,
+                        aspectGuide: aspectGuide,
                         onSelect: { selectedOverlayID = item.id },
                         onDelete: {
                             overlays.removeAll { $0.id == item.id }
@@ -49,8 +51,8 @@ struct OverlayCanvasView: View {
                         },
                         onChanged: { onChanged?() }
                     )
-                    .opacity(visible ? 1 : 0.18)
-                    .allowsHitTesting(visible || selectedOverlayID == item.id)
+                    .opacity(fadeOpacity)
+                    .allowsHitTesting(fadeOpacity > 0.05 || isSelected)
                 }
             }
         }
@@ -129,6 +131,7 @@ private struct OverlayItemView: View {
     @Binding var item: OverlayItem
     let canvasSize: CGSize
     let isSelected: Bool
+    var aspectGuide: AspectGuide = .free
     let onSelect: () -> Void
     let onDelete: () -> Void
     let onChanged: () -> Void
@@ -137,6 +140,25 @@ private struct OverlayItemView: View {
     @State private var baseScale: CGFloat = 1
     @State private var baseRotation: Angle = .zero
     @State private var gestureBegan = false
+
+    /// Normalized crop bounds in canvas space (0…1). Full canvas when free.
+    private var clampBounds: (minX: CGFloat, maxX: CGFloat, minY: CGFloat, maxY: CGFloat) {
+        guard let ratio = aspectGuide.ratio else {
+            return (0.05, 0.95, 0.05, 0.95)
+        }
+        let crop = fittedRect(ratio: ratio, in: canvasSize)
+        let minX = crop.minX / max(canvasSize.width, 1)
+        let maxX = crop.maxX / max(canvasSize.width, 1)
+        let minY = crop.minY / max(canvasSize.height, 1)
+        let maxY = crop.maxY / max(canvasSize.height, 1)
+        let pad: CGFloat = 0.02
+        return (
+            min(minX + pad, maxX - pad),
+            max(maxX - pad, minX + pad),
+            min(minY + pad, maxY - pad),
+            max(maxY - pad, minY + pad)
+        )
+    }
 
     var body: some View {
         content
@@ -246,15 +268,29 @@ private struct OverlayItemView: View {
                 var y = start.y + dy
                 if abs(x - 0.5) < 0.03 { x = 0.5 }
                 if abs(y - 0.5) < 0.03 { y = 0.5 }
+                let bounds = clampBounds
                 item.position = CGPoint(
-                    x: min(max(x, 0.05), 0.95),
-                    y: min(max(y, 0.05), 0.95)
+                    x: min(max(x, bounds.minX), bounds.maxX),
+                    y: min(max(y, bounds.minY), bounds.maxY)
                 )
             }
             .onEnded { _ in
                 dragStart = nil
                 onChanged()
             }
+    }
+
+    private func fittedRect(ratio: CGFloat, in size: CGSize) -> CGRect {
+        let canvasRatio = size.width / max(size.height, 1)
+        if canvasRatio > ratio {
+            let height = size.height
+            let width = height * ratio
+            return CGRect(x: (size.width - width) / 2, y: 0, width: width, height: height)
+        } else {
+            let width = size.width
+            let height = width / ratio
+            return CGRect(x: 0, y: (size.height - height) / 2, width: width, height: height)
+        }
     }
 
     private var magnificationGesture: some Gesture {

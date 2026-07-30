@@ -31,10 +31,14 @@ struct VideoPlayerView: View {
     @State private var isHandlingBoundary = false
     @State private var timeObserver: Any?
     @State private var endObserver: NSObjectProtocol?
+    @State private var musicEndObserver: NSObjectProtocol?
     @State private var statusObserver: NSKeyValueObservation?
     @State private var controlsVisible = true
     @State private var loadGeneration = UUID()
     @State private var reverseSourceEnd: Double = 0
+    @State private var reverseCacheKey: ReverseCacheKey?
+    @State private var reverseCachedItem: AVPlayerItem?
+    @State private var reverseCachedSourceEnd: Double = 0
 
     /// Bottom inset reserved so overlay canvas can leave controls tappable.
     static let controlsReservedHeight: CGFloat = 168
@@ -142,6 +146,9 @@ struct VideoPlayerView: View {
             }
         }
         .onChange(of: videoURL) { _, newURL in
+            reverseCacheKey = nil
+            reverseCachedItem = nil
+            reverseCachedSourceEnd = 0
             reloadPlayer(with: newURL)
         }
         .onChange(of: musicURL) { _, _ in
@@ -334,9 +341,25 @@ struct VideoPlayerView: View {
         Task { @MainActor in
             let item: AVPlayerItem
             if reverseVideo {
-                guard let reversed = await buildReversedPlayerItem(url: url) else { return }
-                guard loadGeneration == generation else { return }
-                item = reversed
+                let key = ReverseCacheKey(
+                    url: url,
+                    trimStart: trimStart,
+                    trimEnd: trimEnd
+                )
+                if let cached = reverseCachedItem,
+                   reverseCacheKey == key,
+                   cached.status != .failed {
+                    reverseSourceEnd = reverseCachedSourceEnd
+                    // Fresh player item from the same composition asset.
+                    item = AVPlayerItem(asset: cached.asset)
+                } else {
+                    guard let reversed = await buildReversedPlayerItem(url: url) else { return }
+                    guard loadGeneration == generation else { return }
+                    reverseCacheKey = key
+                    reverseCachedItem = reversed
+                    reverseCachedSourceEnd = reverseSourceEnd
+                    item = reversed
+                }
             } else {
                 reverseSourceEnd = 0
                 item = AVPlayerItem(url: url)
@@ -524,30 +547,68 @@ struct VideoPlayerView: View {
 
     private func applyMusicAudio() {
         musicPlayer?.volume = max(0, min(musicVolume, 1))
-        // Keep bed quiet while reverse preview rebuilds the timeline.
-        musicPlayer?.isMuted = reverseVideo || musicURL == nil
+        musicPlayer?.isMuted = musicURL == nil
+    }
+
+    private func musicOffset(forPlayerTime playerTime: Double) -> Double {
+        if reverseVideo {
+            // Same clock as reverse composition: 0…duration.
+            return max(0, playerTime)
+        }
+        return max(0, playerTime - trimStart)
     }
 
     private func syncMusicPlayer() {
+        if let musicEndObserver {
+            NotificationCenter.default.removeObserver(musicEndObserver)
+            self.musicEndObserver = nil
+        }
         musicPlayer?.pause()
         musicPlayer = nil
-        guard let musicURL, !reverseVideo else { return }
+        guard let musicURL else { return }
+
         let item = AVPlayerItem(url: musicURL)
         let bed = AVPlayer(playerItem: item)
         bed.volume = max(0, min(musicVolume, 1))
+        bed.actionAtItemEnd = .none
         musicPlayer = bed
-        seekMusic(to: max(currentTime - trimStart, 0), play: isPlaying)
+
+        musicEndObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak bed] _ in
+            guard let bed else { return }
+            // Loop bed while video is still playing (matches export looped music).
+            guard isPlaying || (player?.rate ?? 0) > 0 else { return }
+            bed.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
+                DispatchQueue.main.async {
+                    guard finished, isPlaying || (player?.rate ?? 0) > 0 else { return }
+                    bed.play()
+                    bed.rate = 1.0
+                }
+            }
+        }
+
+        seekMusic(to: musicOffset(forPlayerTime: currentTime), play: isPlaying)
     }
 
     private func seekMusic(to offset: Double, play: Bool) {
-        guard let musicPlayer, !reverseVideo else { return }
-        let time = CMTime(seconds: max(0, offset), preferredTimescale: 600)
+        guard let musicPlayer else { return }
+        var seconds = max(0, offset)
+        if let musicDuration = musicPlayer.currentItem?.duration.seconds,
+           musicDuration.isFinite,
+           musicDuration > 0.05 {
+            seconds = seconds.truncatingRemainder(dividingBy: musicDuration)
+        }
+        let time = CMTime(seconds: seconds, preferredTimescale: 600)
         musicPlayer.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak musicPlayer] _ in
             DispatchQueue.main.async {
                 guard let musicPlayer else { return }
                 if play {
                     musicPlayer.play()
-                    musicPlayer.rate = Float(playbackRate.rawValue)
+                    // Music always at 1× — export scales video/audio then lays bed at 1×.
+                    musicPlayer.rate = 1.0
                 } else {
                     musicPlayer.pause()
                 }
@@ -556,19 +617,19 @@ struct VideoPlayerView: View {
     }
 
     private func syncMusicPlayback(play: Bool) {
-        guard musicPlayer != nil, !reverseVideo else {
+        guard musicPlayer != nil else {
             musicPlayer?.pause()
             return
         }
-        let offset = reverseVideo ? 0 : max(currentTime - trimStart, 0)
-        seekMusic(to: offset, play: play)
+        seekMusic(to: musicOffset(forPlayerTime: currentTime), play: play)
     }
 
     private func applyRateIfPlaying() {
         if let player, player.rate > 0 {
             player.rate = Float(playbackRate.rawValue)
+            // Music stays at 1.0 regardless of video playback rate.
             if let musicPlayer, musicPlayer.rate > 0 {
-                musicPlayer.rate = Float(playbackRate.rawValue)
+                musicPlayer.rate = 1.0
             }
         }
     }
@@ -624,6 +685,10 @@ struct VideoPlayerView: View {
             NotificationCenter.default.removeObserver(endObserver)
         }
         endObserver = nil
+        if let musicEndObserver {
+            NotificationCenter.default.removeObserver(musicEndObserver)
+        }
+        musicEndObserver = nil
         player?.pause()
         player = nil
         musicPlayer?.pause()
@@ -649,6 +714,19 @@ struct VideoPlayerView: View {
         guard seconds.isFinite else { return "0:00" }
         let total = Int(seconds.rounded())
         return String(format: "%d:%02d", total / 60, total % 60)
+    }
+}
+
+private struct ReverseCacheKey: Equatable {
+    let path: String
+    let trimStart: Double
+    let trimEnd: Double
+
+    init(url: URL, trimStart: Double, trimEnd: Double) {
+        self.path = url.standardizedFileURL.path
+        // Quantize so tiny scrub jitter doesn't bust the cache.
+        self.trimStart = (trimStart * 20).rounded() / 20
+        self.trimEnd = (trimEnd * 20).rounded() / 20
     }
 }
 

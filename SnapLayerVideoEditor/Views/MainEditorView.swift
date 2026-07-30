@@ -55,8 +55,14 @@ struct MainEditorView: View {
     @State private var musicVolume: Float = 0.8
     @State private var showMusicImporter = false
     @State private var projectID: UUID = UUID()
+    @State private var projectTitle: String = ""
     @State private var didApplyProjectSnapshot = false
     @State private var preserveTrimOnNextDuration = false
+    @State private var isDirty = false
+    @State private var confirmDiscard = false
+    @State private var showRenameOnSave = false
+    @State private var renameDraft = ""
+    @State private var autosaveTask: Task<Void, Never>?
 
     @State private var draftText = ""
     @State private var draftTextColor: Color = .white
@@ -221,16 +227,62 @@ struct MainEditorView: View {
         } message: {
             Text("This clears overlays, filters, adjustments, trim, and playback settings.")
         }
+        .alert("Discard changes?", isPresented: $confirmDiscard) {
+            Button("Keep Editing", role: .cancel) {}
+            Button("Discard", role: .destructive) {
+                isDirty = false
+                onClose?()
+            }
+        } message: {
+            Text("You have unsaved edits. Leave without saving?")
+        }
+        .alert("Save Project", isPresented: $showRenameOnSave) {
+            TextField("Title", text: $renameDraft)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") {
+                let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    projectTitle = trimmed
+                }
+                persistProject(showAlert: true)
+            }
+        } message: {
+            Text("Name this edit, or leave blank for a date-based title.")
+        }
         .animation(.easeInOut(duration: 0.25), value: selectedOverlayID)
         .animation(.easeInOut(duration: 0.25), value: selectedTool)
+        .onChange(of: overlays) { _, _ in markDirty() }
+        .onChange(of: selectedFilter) { _, _ in markDirty() }
+        .onChange(of: filterIntensity) { _, _ in markDirty() }
+        .onChange(of: adjustments) { _, _ in markDirty() }
+        .onChange(of: trimStart) { _, _ in markDirty() }
+        .onChange(of: trimEnd) { _, _ in markDirty() }
+        .onChange(of: mirrorVideo) { _, _ in markDirty() }
+        .onChange(of: videoRotation) { _, _ in markDirty() }
+        .onChange(of: aspectGuide) { _, _ in markDirty() }
+        .onChange(of: exportFade) { _, _ in markDirty() }
+        .onChange(of: reverseVideo) { _, _ in markDirty() }
+        .onChange(of: playbackRate) { _, _ in markDirty() }
+        .onChange(of: isMuted) { _, _ in markDirty() }
+        .onChange(of: volume) { _, _ in markDirty() }
+        .onChange(of: musicURL) { _, _ in markDirty() }
+        .onChange(of: musicVolume) { _, _ in markDirty() }
+        .onChange(of: exportQuality) { _, _ in markDirty() }
+        .onChange(of: pickerManager.videoURL) { _, _ in markDirty() }
+        .onDisappear {
+            autosaveTask?.cancel()
+            autosaveTask = nil
+        }
     }
 
     // MARK: - Top bar
 
     private var topBar: some View {
         HStack(spacing: 10) {
-            if let onClose {
-                Button(action: onClose) {
+            if onClose != nil {
+                Button {
+                    requestClose()
+                } label: {
                     Image(systemName: "chevron.left")
                         .font(.body.weight(.bold))
                         .foregroundStyle(.white)
@@ -242,10 +294,11 @@ struct MainEditorView: View {
             }
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("SnapLayer")
+                Text(projectTitle.isEmpty ? "SnapLayer" : projectTitle)
                     .font(.caption.weight(.bold))
                     .tracking(0.8)
                     .foregroundStyle(EditorTheme.cyan.opacity(0.85))
+                    .lineLimit(1)
                 Label(creditManager.creditsLabel, systemImage: "bolt.fill")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(EditorTheme.amber)
@@ -283,7 +336,7 @@ struct MainEditorView: View {
                 }
 
                 Button {
-                    saveProjectCheckpoint()
+                    beginSaveFlow()
                 } label: {
                     Label("Save", systemImage: "square.and.arrow.down")
                         .font(.caption.weight(.bold))
@@ -388,7 +441,10 @@ struct MainEditorView: View {
                         aspectGuide: aspectGuide,
                         playbackTime: playbackTime,
                         controlsBottomInset: VideoPlayerView.controlsReservedHeight,
-                        onChanged: { history.checkpoint(overlays) }
+                        onChanged: {
+                            history.checkpoint(overlays)
+                            markDirty()
+                        }
                     )
                     .background(
                         GeometryReader { geo in
@@ -1468,6 +1524,45 @@ struct MainEditorView: View {
         trimEnd = max(min(playbackTime, duration), min(trimStart + 0.2, duration))
     }
 
+    private func requestClose() {
+        if isDirty {
+            confirmDiscard = true
+        } else {
+            onClose?()
+        }
+    }
+
+    private func markDirty() {
+        // Avoid marking dirty during initial project hydrate.
+        if initialProjectSnapshot != nil && !didApplyProjectSnapshot { return }
+        guard didApplyProjectSnapshot else { return }
+        isDirty = true
+        scheduleAutosave()
+    }
+
+    private func scheduleAutosave() {
+        autosaveTask?.cancel()
+        autosaveTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard !Task.isCancelled, isDirty, pickerManager.videoURL != nil else { return }
+            persistProject(showAlert: false)
+        }
+    }
+
+    private func beginSaveFlow() {
+        guard pickerManager.videoURL != nil else {
+            alertMessage = "Import a video first."
+            return
+        }
+        if projectTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            renameDraft = EditorProjectSnapshot.defaultTitle()
+            showRenameOnSave = true
+        } else {
+            renameDraft = projectTitle
+            showRenameOnSave = true
+        }
+    }
+
     private func handleMusicImport(_ result: Result<[URL], Error>) {
         switch result {
         case .success(let urls):
@@ -1494,13 +1589,18 @@ struct MainEditorView: View {
         }
     }
 
-    private func saveProjectCheckpoint() {
+    private func persistProject(showAlert: Bool) {
         guard let videoURL = pickerManager.videoURL else {
-            alertMessage = "Import a video first."
+            if showAlert { alertMessage = "Import a video first." }
             return
         }
+        let trimmed = projectTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = trimmed.isEmpty ? EditorProjectSnapshot.defaultTitle() : trimmed
+        projectTitle = title
+
         let snapshot = EditorProjectSnapshot(
             id: projectID,
+            title: title,
             updatedAt: Date(),
             videoURL: videoURL,
             overlays: overlays,
@@ -1523,17 +1623,29 @@ struct MainEditorView: View {
         )
         do {
             _ = try ProjectStore.save(snapshot)
-            alertMessage = "Project saved."
+            isDirty = false
+            if showAlert {
+                alertMessage = "Project saved."
+            }
         } catch {
-            alertMessage = error.localizedDescription
+            if showAlert {
+                alertMessage = error.localizedDescription
+            }
         }
+    }
+
+    private func saveProjectCheckpoint() {
+        beginSaveFlow()
     }
 
     @MainActor
     private func applyInitialProjectIfNeeded() async {
-        guard !didApplyProjectSnapshot, let snapshot = initialProjectSnapshot else { return }
-        didApplyProjectSnapshot = true
+        guard !didApplyProjectSnapshot, let snapshot = initialProjectSnapshot else {
+            didApplyProjectSnapshot = true
+            return
+        }
         projectID = snapshot.id
+        projectTitle = snapshot.title
         overlays = snapshot.overlays
         selectedFilter = snapshot.filter
         filterIntensity = snapshot.filterIntensity
@@ -1554,6 +1666,8 @@ struct MainEditorView: View {
         musicVolume = snapshot.musicVolume
         await pickerManager.loadVideo(url: snapshot.videoURL)
         history.checkpoint(overlays)
+        didApplyProjectSnapshot = true
+        isDirty = false
     }
 
     private func toggleFlipHorizontal() {

@@ -73,8 +73,14 @@ enum ProjectStore {
             persistedOverlays.append(PersistedOverlay(from: item, stickerRelativePath: stickerPath))
         }
 
+        let resolvedTitle: String = {
+            let trimmed = snapshot.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? EditorProjectSnapshot.defaultTitle(for: Date()) : trimmed
+        }()
+
         let persisted = PersistedProject(
             id: projectID,
+            title: resolvedTitle,
             updatedAt: Date(),
             videoBookmark: videoBookmark,
             musicBookmark: musicBookmark,
@@ -139,6 +145,12 @@ enum ProjectStore {
 
         return EditorProjectSnapshot(
             id: persisted.id,
+            title: {
+                let trimmed = (persisted.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty
+                    ? EditorProjectSnapshot.defaultTitle(for: persisted.updatedAt)
+                    : trimmed
+            }(),
             updatedAt: persisted.updatedAt,
             videoURL: videoURL,
             overlays: overlays,
@@ -176,7 +188,11 @@ enum ProjectStore {
             let decoder = JSONDecoder()
             decoder.dateDecodingStrategy = .iso8601
             guard let persisted = try? decoder.decode(PersistedProject.self, from: data) else { continue }
-            summaries.append(ProjectSummary(id: persisted.id, updatedAt: persisted.updatedAt))
+            let trimmed = (persisted.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let title = trimmed.isEmpty
+                ? EditorProjectSnapshot.defaultTitle(for: persisted.updatedAt)
+                : trimmed
+            summaries.append(ProjectSummary(id: persisted.id, title: title, updatedAt: persisted.updatedAt))
         }
         return summaries.sorted { $0.updatedAt > $1.updatedAt }
     }
@@ -272,6 +288,13 @@ enum ProjectStore {
         if source.standardizedFileURL == destination.standardizedFileURL {
             return destination
         }
+
+        // Skip re-copy when the project already holds this exact file (same path or same size+mtime).
+        if FileManager.default.fileExists(atPath: destination.path),
+           sameVideoFile(source, destination) {
+            return destination
+        }
+
         if FileManager.default.fileExists(atPath: destination.path) {
             try FileManager.default.removeItem(at: destination)
         }
@@ -279,6 +302,23 @@ enum ProjectStore {
         defer { if accessed { source.stopAccessingSecurityScopedResource() } }
         try FileManager.default.copyItem(at: source, to: destination)
         return destination
+    }
+
+    private static func sameVideoFile(_ a: URL, _ b: URL) -> Bool {
+        if a.standardizedFileURL == b.standardizedFileURL { return true }
+        let keys: Set<URLResourceKey> = [.fileSizeKey, .contentModificationDateKey]
+        guard
+            let aVals = try? a.resourceValues(forKeys: keys),
+            let bVals = try? b.resourceValues(forKeys: keys),
+            let aSize = aVals.fileSize,
+            let bSize = bVals.fileSize,
+            aSize == bSize,
+            let aDate = aVals.contentModificationDate,
+            let bDate = bVals.contentModificationDate
+        else {
+            return false
+        }
+        return abs(aDate.timeIntervalSince(bDate)) < 1
     }
 
     private static func materializeMusic(from source: URL, into directory: URL) throws -> URL {

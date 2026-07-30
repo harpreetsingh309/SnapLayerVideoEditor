@@ -29,14 +29,26 @@ enum ExportError: LocalizedError {
 /// Holds the active `AVAssetExportSession` so the UI can cancel mid-export.
 @MainActor
 final class ExportSessionController {
+    enum Phase: Equatable {
+        case idle
+        case processingLook
+        case burningOverlays
+        case saving
+    }
+
     private weak var session: AVAssetExportSession?
     private(set) var isCancelled = false
+    private(set) var phase: Phase = .idle
 
     func attach(_ session: AVAssetExportSession) {
         self.session = session
         if isCancelled {
             session.cancelExport()
         }
+    }
+
+    func setPhase(_ phase: Phase) {
+        self.phase = phase
     }
 
     func cancel() {
@@ -47,6 +59,7 @@ final class ExportSessionController {
     func reset() {
         isCancelled = false
         session = nil
+        phase = .idle
     }
 }
 
@@ -77,7 +90,9 @@ enum ExportManager {
     ) async throws -> URL {
         await MainActor.run { exportController?.reset() }
 
-        guard creditManager.consumeCredit() else {
+        // Check without consuming — debit only after a successful Photos save.
+        let hasCredit = await MainActor.run { creditManager.hasAvailableCredit() }
+        guard hasCredit else {
             throw ExportError.noCreditsRemaining
         }
 
@@ -89,8 +104,10 @@ enum ExportManager {
 
         let intensity = min(max(filterIntensity, 0), 1)
         let needsProcess = filter != .none || !adjustments.isIdentity
+        let needsPrepPass = needsProcess || abs(start) > 0.01 || abs(end - fullDuration) > 0.01
         let sourceURL: URL
         if needsProcess {
+            await MainActor.run { exportController?.setPhase(.processingLook) }
             sourceURL = try await exportProcessedVideo(
                 assetURL: assetURL,
                 filter: filter,
@@ -103,6 +120,7 @@ enum ExportManager {
                 progress: { value in progress?(value * 0.45) }
             )
         } else if abs(start) > 0.01 || abs(end - fullDuration) > 0.01 {
+            await MainActor.run { exportController?.setPhase(.processingLook) }
             sourceURL = try await exportTrimmedCopy(
                 assetURL: assetURL,
                 trimStart: start,
@@ -119,6 +137,7 @@ enum ExportManager {
             throw ExportError.exportCancelled
         }
 
+        await MainActor.run { exportController?.setPhase(.burningOverlays) }
         let burnedURL = try await burnOverlays(
             assetURL: sourceURL,
             overlays: overlays,
@@ -137,13 +156,27 @@ enum ExportManager {
             quality: quality,
             exportController: exportController,
             progress: { value in
-                let base: Double = (needsProcess || abs(start) > 0.01 || abs(end - fullDuration) > 0.01) ? 0.45 : 0
+                let base: Double = needsPrepPass ? 0.45 : 0
                 let span = 1 - base
-                progress?(base + value * span)
+                // Leave a sliver for the Photos save stage.
+                progress?(base + value * span * 0.95)
             }
         )
 
+        if await MainActor.run(body: { exportController?.isCancelled == true }) {
+            throw ExportError.exportCancelled
+        }
+
+        await MainActor.run { exportController?.setPhase(.saving) }
+        progress?(0.97)
         try await saveToPhotoLibrary(url: burnedURL)
+
+        let consumed = await MainActor.run { creditManager.consumeCredit() }
+        guard consumed else {
+            throw ExportError.noCreditsRemaining
+        }
+
+        await MainActor.run { exportController?.setPhase(.idle) }
         progress?(1.0)
         return burnedURL
     }

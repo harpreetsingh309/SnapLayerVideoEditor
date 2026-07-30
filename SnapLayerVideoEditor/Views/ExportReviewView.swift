@@ -28,6 +28,7 @@ struct ExportReviewView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var isExporting = false
     @State private var progress: Double = 0
+    @State private var exportPhase: ExportSessionController.Phase = .idle
     @State private var errorMessage: String?
     @State private var exportedURL: URL?
     @State private var exportController = ExportSessionController()
@@ -37,7 +38,16 @@ struct ExportReviewView: View {
     }
 
     private var exportStageLabel: String {
-        progress < 0.45 ? "Processing look…" : "Burning overlays…"
+        switch exportPhase {
+        case .idle:
+            return "Preparing…"
+        case .processingLook:
+            return "Processing look…"
+        case .burningOverlays:
+            return "Burning overlays…"
+        case .saving:
+            return "Saving to Photos…"
+        }
     }
 
     var body: some View {
@@ -267,6 +277,7 @@ struct ExportReviewView: View {
 
         isExporting = true
         progress = 0
+        exportPhase = .idle
         errorMessage = nil
         exportController.reset()
         defer { isExporting = false }
@@ -295,9 +306,13 @@ struct ExportReviewView: View {
                 canvasSize: canvasSize,
                 exportController: exportController,
                 progress: { value in
-                    Task { @MainActor in progress = value }
+                    Task { @MainActor in
+                        progress = value
+                        exportPhase = exportController.phase
+                    }
                 }
             )
+            exportPhase = .idle
             exportedURL = url
         } catch ExportError.noCreditsRemaining {
             onNeedPaywall()
